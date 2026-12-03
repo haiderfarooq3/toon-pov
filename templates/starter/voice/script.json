@@ -1,0 +1,1 @@
+{ "lead": 0.25, "tail": 1.0, "lines": [ { "id": "late", "text": "POV: it's 2 a.m. and you're still up.", "say": "P.O.V. It's two A.M., and you're still up.", "after": 0.3 }, { "id": "promise", "text": "You promise yourself tomorrow will be different.", "after": 0.3 }, { "id": "morning", "text": "And this time, it is." } ] }

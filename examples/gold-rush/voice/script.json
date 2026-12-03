@@ -1,0 +1,73 @@
+{
+  "lead": 0.25,
+  "tail": 1.2,
+  "lines": [
+    {
+      "id": "hook",
+      "text": "POV: It's December 1848, and the President just confirmed it. There's gold in California.",
+      "say": "P.O.V. It's December, eighteen forty-eight, and the President just confirmed it. There's gold in California.",
+      "after": 0.3
+    },
+    {
+      "id": "read",
+      "text": "You read the news twice by lamplight.",
+      "after": 0.25
+    },
+    {
+      "id": "borrow",
+      "text": "By spring, you've borrowed money for a ticket west.",
+      "after": 0.25
+    },
+    {
+      "id": "sea",
+      "text": "Five months at sea, around the tip of South America.",
+      "after": 0.25
+    },
+    {
+      "id": "crowd",
+      "text": "You're one of about 300,000 people with the same idea.",
+      "say": "You're one of about three hundred thousand people with the same idea.",
+      "after": 0.3
+    },
+    {
+      "id": "pan",
+      "text": "All day, you crouch in the river, swirling a pan.",
+      "after": 0.2
+    },
+    {
+      "id": "heavy",
+      "text": "Gold is heavy, so it sinks while the sand washes away.",
+      "after": 0.25
+    },
+    {
+      "id": "flakes",
+      "text": "Most days, you find a few flakes.",
+      "after": 0.4
+    },
+    {
+      "id": "turn",
+      "text": "But one man got rich without digging.",
+      "after": 0.25
+    },
+    {
+      "id": "brannan",
+      "text": "Sam Brannan bought up every pick, shovel and pan he could find.",
+      "after": 0.25
+    },
+    {
+      "id": "price",
+      "text": "He paid 20 cents for a pan and sold it for $15.",
+      "say": "He paid twenty cents for a pan, and sold it for fifteen dollars.",
+      "after": 0.25
+    },
+    {
+      "id": "rich",
+      "text": "He became California's first millionaire.",
+      "after": 0.4
+    },
+    {
+      "id": "payoff",
+      "text": "In a gold rush, the smart money sells the shovels."
+    }
+  ]
+}
