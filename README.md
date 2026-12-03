@@ -4,7 +4,9 @@ Make 2D cartoon POV story videos in code: painted characters with big expressive
 
 Free and local. Frames are drawn with Canvas 2D in headless Chromium, the voice is Kokoro, word timing comes from whisper.cpp and ffmpeg encodes the result. No API keys, no paid models, no stock footage. One piece renders both a 9:16 Short and a 16:9 video.
 
-Demo: DEMO_LINK (made from `examples/gold-rush`)
+Demo: https://youtube.com/shorts/Q_bOpLHRPmY (a 46 second Short made from `examples/gold-rush`, public from December 5, 2026)
+
+Write-up: https://haiderfarooq.dev/blog/toon-pov-2d-cartoon-story-videos-in-code
 
 ![Frames from the demo](docs/demo-frames.jpg)
 
