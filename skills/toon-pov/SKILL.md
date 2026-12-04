@@ -34,9 +34,17 @@ Every shot needs:
 1. **A look:** `S.look(name)` first: `day, morning, golden, dusk, night, lamp, fridge, storm, indoor`. It sets the key light, shadow colour, rim light, bloom and colour grade.
 2. **A set:** `const A = S.set('cabin', {...})` returns anchor points (table top, seat, lamp, window...). Or paint your own with `S.draw((ctx, t, k) => {...}, { depth, blur })` and core shapes.
 3. **A subject that acts:** `S.char({...})` with expressions and poses that change on spoken words, or a prop close-up (`S.prop(name, {...})`).
-4. **A moving camera:** `S.cam.set({ x, y, h })` (h = world height in view; it drifts in 4% by itself), `S.cam.push({ x, y, from, to })`, `S.cam.move({ from: {x,y,h,rot}, to: {...} })`, `S.cam.keys([[t|word, {x,y,h,rot}], ...])`, `.shake(a)`. Close-up h 30-60, medium 120-200, wide 400-900.
+4. **A framed, moving camera:** for people use `S.cam.frame(actor or [actors and boxes], { shot, move, amt })` (see Framing below): it keeps them centred inside the safe area of the current format and adds a gentle eased move. For props and sets: `S.cam.set({ x, y, h })` (h = world height in view; it drifts in 4% by itself), `S.cam.push({ x, y, from, to })`, `S.cam.move({ from: {x,y,h,rot}, to: {...} })`, `S.cam.keys([[t|word, {x,y,h,rot}], ...])`, `.shake(a)`, or `S.cam.frame([[x0, y0, x1, y1]], { shot: 'fs', fill })` on a box. Close-up h 30-60, medium 120-200, wide 400-900.
 5. **A callout when a number or name is spoken:** `S.callout('5 MONTHS', { at: 'Five' })`, 1-3 words. Captions are automatic: move them per shot with `S.captions({ y: 0.66 })` when they would cover a face.
-6. **Both formats:** the same h shows ~0.56 h of width in 9:16 and ~1.78 h in 16:9. Keep the subject inside the narrow 9:16 view and let the set fill the wide one (`S.wide` is true in 16:9 if a shot needs a different camera).
+6. **Both formats:** the same h shows ~0.56 h of width in 9:16 and ~1.78 h in 16:9. `S.cam.frame` works this out per format; with a hand-set camera keep the subject inside the narrow 9:16 view and let the set fill the wide one (`S.wide` is true in 16:9 if a shot needs a different camera).
+7. **Declared subjects for prop close-ups:** `S.subject([x0, y0, x1, y1] or a prop handle, { name })` tells the check what must stay in frame and centred (people are checked automatically).
+
+## Framing (`S.cam.frame`, `S.view`)
+`S.cam.frame(subjects, { shot, fill, at, dx, dy, move, amt, ease, rot, rotTo })` works the view out after the scene function has run (call it anywhere in the scene).
+- `shot`: `xcu` (face fills the frame), `cu` (head and shoulders), `mcu` (chest up), `ms` (waist up), sized on the first actor's head; `fs` (everything listed fits, ~62% of the height) and `ws` (~34%). `fill` overrides the size, `at` the eye-line height (default 0.29-0.42 of the frame, above the captions at 0.6).
+- Every listed person's head, raised or working hands and held props stay inside the safe area (9:16: x 0.06-0.94, 0.06-0.86 in the lower half where the Shorts buttons are, y 0.06-0.80 above the title; 16:9: 0.05-0.95 / 0.06-0.80); the camera pulls back if they don't fit. Props held with `crop: true` (ropes, long poles) may run off the frame.
+- `move`: `in` (default, a slow eased push), `out`, `left`, `right`, `none`; `amt` = how much (0.07). `S.view(...)` returns the same `{ x, y, h }` without setting the camera.
+- Several people: list them all, e.g. `S.cam.frame([sam, buyer], { shot: 'ms' })`. A two-shot that can't fit at that size becomes wider, never cut off.
 
 Layers: `S.layer(depth, draw, { blur, alpha, blend, screen, post })`. depth 1 = subject plane, < 1 further (moves less with the camera), > 1 foreground. `blur` = depth of field in reference px. `screen: true` draws in pixel space. `post: true` draws after bloom and grade (practical lights keep their colour).
 
@@ -51,8 +59,21 @@ Actor methods (`at` = seconds into the shot or a spoken word; `blend` = seconds)
 - `expr(name, at, blend)`: neutral, smile, grin, smirk, smug, sad, cry, worried, tired, exhausted, shock, surprised, awe, hope, determined, angry, disappointed, disgust, laugh, sick, sleep. Blinks, breathing and small eye moves run by themselves.
 - `pose(name, at, blend, opts)`: down, hips, crossed, shrug, chest, point, wave, reach, hold-both `{ w, y, swirl }`, hold-one `{ dx, y }` (the right arm; y is measured down from the shoulder: 22 = chest, 55 = hanging, -40 = raised), facepalm, cheer, count, think, rub, run, write, fist, carry, hands-up.
 - `stance(name, at, blend)`, `look(gx, gy, at, blend)`, `turn(v, at, blend)`, `turnHead(v, ...)`, `head({ tilt, nod }, at, blend)`, `move({ to: [x, y], t0, t1, gait: 'walk' | 'run' })`, `talk(t0, t1)`.
-- `hold(draw(ctx, t, info), { hand: 'R' | 'L' | 'both' })` draws a prop in the hand (with `both`, `info.span` is the distance between the hands). `headPos(t)` gives the eye line for aiming the camera.
-- POV hands: `S.char({ kind: 'hands', pose: 'hold' | 'reach' | 'one' | 'write' | 'rest', poseOpts: { w, y, x }, size })`, positions in fractions of the frame, with `.hold()`.
+- `hold(draw(ctx, t, info), opts)` parents a prop to the hand (see Grips). `headPos(t)` gives the eye line, `headBox(t)` the head's world box.
+- Sitting or standing at a table or counter: `pose: 'table', poseOpts: { top: A.table.top }` rests the forearms and hands on it; give the person `armsDepth: 1.004` so the arms draw over the table while the body stays behind it.
+- `hold-one` places the grip point (where the prop sits) at `{ dx, y }`: keep it at least ~25 cm from the shoulder so the arm doesn't fold; the elbow points out for low holds and down for raised ones (`bend` overrides). `hold-both` centres the two grips on the body (`y`, `x`); a held prop with `anchors` sets the hand spacing itself.
+- POV hands: `S.char({ kind: 'hands', pose: 'hold' | 'reach' | 'one' | 'write' | 'rest', poseOpts: { w, y, x }, size })`, positions in fractions of the frame, with `.hold()` (POV props size themselves from `info.span`: e.g. a newspaper exactly `info.span` wide has its side edges in the two pinch grips).
+
+## Grips (props in hands)
+A held prop is drawn in grip space: origin at the grip point, +x along the knuckle line (the handle, or the gripped edge), +y toward the fingertips. It moves and turns with the wrist, and the hand closes into the grip's shape. `actor.hold(draw, opts)`:
+- `grip`: `wrap` (default for one hand: the prop is drawn first and the whole fist over it, so the fingers wrap the handle and it shows on both sides: tools, poles, ropes, mug handles), `pinch` (default for both hands: palm and fingers behind the prop, the thumb over its front: sheets, plates, a pan held at its rim, a small bead), `hook` (curled fingers a strap hangs from; the prop stays upright and swings while walking: bags, buckets, lanterns), `rest` (the prop sits on an open palm, drawn over the hand).
+- `anchor: [x, y]`: the point of YOUR drawing that sits in the grip (a spot on the handle, the edge of a sheet, the rim of a pan, the top of a strap). Draw props so this point is meaningful; never grip a flat prop at its middle (the hand disappears behind it and the check fails).
+- `angle` (deg): point the prop's axis this way on screen (-90 up, 0 right, 90 down) and the wrist turns to match. `axis` (default -90 = the prop's own up) says which direction of your drawing is the axis. `tilt` turns it in the hand, `ha` forces the hand angle.
+- Both hands: `anchors: [[xL, yL], [xR, yR]]` = where each hand grips (e.g. the two ends of a pan rim): the hands are placed exactly there and the prop keeps its real size.
+- `crop: true` (the prop may run off the frame), `name` (used in check messages), `at` / `until` (hold only for part of the shot), `upright`, `swing`, `dx` / `dy`, `mirror` (draw mirrored with a mirrored character; by default text on props stays readable).
+
+## Motion
+Characters are never frozen: breathing, a slow weight shift, small hand drift and blinks run by themselves (`idle: 0` turns them off). Poses, turns and head moves blend with a spring (a little overshoot and settle; `spring: false` for a plain ease); the head turns a beat before the body and the hands settle a beat after the arms. `move()` eases in and out by default and the walk cycle plants each foot while the body passes over it (feet don't slide). Use `S.cam.frame` moves or eased `cam.move`, and `core.span(t, t0, t1, 'out3')` / `core.EASE.back` for props that slide or drop, never a linear slide.
 - Crowds: `S.char({ kind: 'crowd', n, x0, x1, y, spread, far, seed, actions: ['dig', 'pan', 'walk', 'stand', 'carry'] })`.
 
 ## Sets, props, effects
@@ -74,7 +95,7 @@ Your own drawings use the painter in `engine/kit/core.js`: shapes `ellipse, circ
 
 ## 4. Check, then export
 - `$TP still <piece> shots sheet.png --scale 0.25 --cols 6` renders every shot on one sheet (60% into each shot). Also render late frames (88% of each shot) and look at both. Add `--format 16:9` for the wide cut.
-- `$TP check <piece>` must say `text: PASS` and `deterministic: true`. It flags captions or callouts outside the Shorts safe zone (y 0.08-0.80 of the height, and left of 0.86 of the width in the lower half) and overlaps.
+- `$TP check <piece>` must say `text: PASS`, `layout: PASS` and `deterministic: true`, in each format you export (`--format 16:9`). Text: captions or callouts outside the Shorts safe zone (y 0.08-0.80 of the height, and left of 0.86 of the width in the lower half) and overlaps. Layout (every shot, early, middle and late): a head out of frame, cut by the edge or outside the safe area; a person cut by the left or right edge (except close-ups); a raised or working hand cut off; a held prop more than 12% out of frame, floating off the hand, or burying the hand (`pinch` grip at the prop's middle); people or declared subjects off-centre. Warnings (not failures): the same person jumping more than 4x in size between neighbouring shots, a tiny person, a prop reaching under the Shorts title. Fix the scene (framing, anchors, poses), not the check.
 - `$TP export <piece> out.mp4 [--format 16:9]` renders 1080x1920 (or 1920x1080) at 30 fps, H.264 + AAC at about -14 LUFS, writes `out.srt` from the word times, and deletes the frame cache.
 - You can't hear the mix. Run whisper on the final MP4 and say so; ask the user to listen once.
 
@@ -84,5 +105,6 @@ Give the MP4 and SRT paths, the shot sheet, the check numbers, the weakest shot,
 ## Gotchas
 - Deterministic only: use `core.RNG(...keys)`, `core.noise1` and the shot time `t`; never `Math.random()` or the clock. Module-level caches must be keyed by every parameter that changes their output.
 - Sets cache their still parts once per shot (covering every camera position of the shot), so a set's `extra(ctx)` callback must not animate; use `live`, `onTable` or `onCounter` for moving things.
-- A character standing in front of a counter or table needs a depth above the furniture (`depth: 1.002`).
+- A character standing in front of a counter or table needs a depth above the furniture (`depth: 1.002`); one sitting behind it uses the 'table' pose plus `armsDepth`.
+- Don't hand-place props near a hand (`S.draw` at a guessed spot): hold them, so they follow the wrist and the grip order keeps fingers on the right side of the prop.
 - Don't clone a channel's or an ad's signature characters, logos or fonts. The look here is a generic 2D cartoon style drawn from scratch.

@@ -86,6 +86,22 @@ if (cmd === 'still') {
     }
     for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) { const a = boxes[i], b = boxes[j]; if (a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h) issues.push(`${t.toFixed(2)}s "${a.text}" overlaps "${b.text}"`); }
   }
+  // layout: every shot early, middle and late. Fails: heads or held props out of frame / outside the safe area, props
+  // floating off the hand or burying it, people cut by the side edges, raised hands cut off, subjects off-centre.
+  // Warnings: big size jumps of the same person between neighbouring shots, tiny people, props under the Shorts title.
+  const lay = new Map(), warnL = new Set(), leads = []; let ln = 0;
+  for (const s of meta.shots) {
+    let lead = null;
+    for (const f of [0.12, 0.5, 0.9]) {
+      const t = Math.min(meta.duration - 0.02, s.t0 + (s.t1 - s.t0) * f), r = await page.evaluate((tt) => window.layoutAt(tt), t); ln++;
+      for (const m of r.fails) { const key = `${s.key}: ${m}`; if (!lay.has(key)) lay.set(key, []); lay.get(key).push(r.t.toFixed(2)); }
+      for (const m of r.warns) warnL.add(`${s.key}: ${m}`);
+      if (f === 0.5) lead = r.lead;
+    }
+    leads.push({ key: s.key, lead });
+    if (lead && lead.h < (wide ? 0.035 : 0.022)) warnL.add(`${s.key}: ${lead.seed} is tiny (head ${(lead.h * 100).toFixed(1)}% of the frame height)`);
+  }
+  for (let i = 1; i < leads.length; i++) { const a = leads[i - 1].lead, b = leads[i].lead; if (a && b && a.seed === b.seed) { const r = Math.max(a.h / b.h, b.h / a.h); if (r > 4) warnL.add(`${leads[i - 1].key} -> ${leads[i].key}: ${a.seed} jumps ${r.toFixed(1)}x in size between shots`); } }
   // determinism: the same frames rendered in a fresh page must hash the same
   const probe = [0.5, meta.duration * 0.37, meta.duration * 0.71].map((t) => Math.min(meta.duration - 0.05, t));
   const h1 = [], h2 = [];
@@ -101,9 +117,13 @@ if (cmd === 'still') {
   console.log(`text: ${uniq.length ? 'FAIL' : 'PASS'} (${n} samples)`);
   for (const u of uniq.slice(0, 20)) console.log('  -', u);
   if (uniq.length > 20) console.log(`  ... ${uniq.length - 20} more`);
+  console.log(`layout: ${lay.size ? 'FAIL' : 'PASS'} (${ln} samples, ${meta.shots.length} shots)`);
+  for (const [m, ts] of [...lay].slice(0, 40)) console.log(`  - ${m} (at ${ts.join(', ')}s)`);
+  if (lay.size > 40) console.log(`  ... ${lay.size - 40} more`);
+  for (const w of [...warnL].slice(0, 20)) console.log(`  warn: ${w}`);
   console.log(`deterministic: ${det} (largest block difference ${worst.toFixed(3)}/255)`);
   await E.done();
-  process.exit(uniq.length || !det ? 1 : 0);
+  process.exit(uniq.length || lay.size || !det ? 1 : 0);
 } else if (cmd === 'export') {
   const outMp4 = pos[2] ? path.resolve(pos[2]) : null, workers = Number(opt('workers', '3')), png = flag('png');
   const RENDERS = path.join(PIECE_DIR, 'renders'), FR = path.join(PIECE_DIR, `frames-${FORMAT.replace(':', 'x')}`);

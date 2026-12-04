@@ -111,7 +111,25 @@ export const HANDS = {
   grip: { c: [0.78, 0.8, 0.8, 0.82], sp: 0, th: 0.62, pm: 0 },
   pinch: { c: [0.6, 0.72, 0.82, 0.88], sp: 0.1, th: 0.75, pm: 0 },
   palmup: { c: [0.12, 0.1, 0.14, 0.2], sp: 0.55, th: 0, pm: 1 },
+  wrap: { c: [0.96, 0.98, 0.98, 0.98], sp: 0, th: 0.92, pm: 0 }, // closed fist around a handle
+  hook: { c: [0.72, 0.76, 0.8, 0.82], sp: 0, th: 0.25, pm: 0 }, // curled fingers a strap hangs from
+  hold: { c: [0.22, 0.26, 0.3, 0.36], sp: 0.08, th: 0.55, pm: 0 }, // fingers behind a flat thing, thumb across its front
   none: { c: [0.5, 0.5, 0.5, 0.5], sp: 0, th: 0.5, pm: 0, hide: 1 },
+};
+// ---------- grips: how a held prop meets the hand ----------
+// pt = the grip point in hand units (x across the knuckles, thumb side negative; y from the wrist toward the fingertips),
+// hand = the hand shape while gripping, order = draw order around the prop:
+//   'behind': the prop first, then the whole hand over it, so the fingers wrap it and it shows on both sides of the fist
+//             (handles, rims, poles, ropes, straps)
+//   'thumb':  palm + fingers behind the prop, the thumb over its front (sheets, plates, boards, a pan held at its rim)
+//   'over':   the prop over the whole hand (something lying in an open palm)
+// A prop is drawn in grip space: origin at the grip point, +x along the knuckle line (the handle or the gripped edge),
+// +y toward the fingertips (into the prop for 'thumb' grips).
+export const GRIPS = {
+  wrap: { hand: 'wrap', pt: [0.3, 7.6], order: 'behind' },
+  hook: { hand: 'hook', pt: [0.4, 10.4], order: 'behind', upright: true },
+  pinch: { hand: 'hold', pt: [-1.6, 5.6], order: 'thumb' },
+  rest: { hand: 'palmup', pt: [0, 5.2], order: 'over' },
 };
 const FING = [{ x: -2.9, y: 8.5, L: 8.0, r: 1.02, a: -9 }, { x: -0.95, y: 9.1, L: 8.8, r: 1.06, a: -3 }, { x: 0.98, y: 8.9, L: 8.2, r: 1.0, a: 3 }, { x: 2.85, y: 8.2, L: 6.5, r: 0.9, a: 10 }];
 // hand pose P: { x, y, rot (rad), fx (+1 / -1 mirror so the thumb sits where wanted), s (scale), c0..c3, sp, th, pm, skin }
@@ -150,8 +168,13 @@ function drawThumb(ctx, P) {
   ink(ctx, [[-4.6, 5.6], [-4.0, 6.6]], 0.35, darken(P.skin, 0.3), 0.4);
   ctx.restore();
 }
-// grip point in world coordinates (where held things sit): palm centre pushed along the fingers
-function gripOf(P) { const gx = 0.3 * P.fx * P.s, gy = 7.2 * P.s; return [P.x + gx * Math.cos(P.rot) - gy * Math.sin(P.rot), P.y + gx * Math.sin(P.rot) + gy * Math.cos(P.rot)]; }
+// grip point in the hand's parent space for a grip type (default 'wrap')
+function gripOf(P, g = 'wrap') { const pt = (GRIPS[g] || GRIPS.wrap).pt, gx = pt[0] * P.fx * P.s, gy = pt[1] * P.s; return [P.x + gx * Math.cos(P.rot) - gy * Math.sin(P.rot), P.y + gx * Math.sin(P.rot) + gy * Math.cos(P.rot)]; }
+// the whole hand in one go (fingers, palm, thumb): used when the hand closes over a prop
+function drawHandWhole(ctx, P) { drawHandBody(ctx, P); drawThumb(ctx, P); }
+// hand + grip frame helpers. Grip space: origin at the grip point, x along the knuckles (pinky side +), y toward the fingertips.
+// rot/fx follow the hand, so a prop drawn there turns with the wrist.
+function gripFrame(P, g) { const [x, y] = gripOf(P, g); return { x, y, rot: P.rot, fx: P.fx }; }
 
 // ---------- tracks: keyed values blended smoothly over time ----------
 function mixVals(a, b, k) {
@@ -161,46 +184,68 @@ function mixVals(a, b, k) {
   for (const key in b) { const x = a[key], y = b[key]; o[key] = typeof y === 'number' ? lerp(typeof x === 'number' ? x : y, y, k) : (k < 0.5 && x !== undefined ? x : y); }
   return o;
 }
-function track(v0) {
+// spring ease for body moves: starts slow, overshoots by ~7% and settles (follow-through), u = time / blend
+export function settle(u) {
+  if (u <= 0) return 0;
+  const w = 5.4, z = 0.62, wd = w * Math.sqrt(1 - z * z), e = Math.exp(-z * w * u);
+  const v = 1 - e * (Math.cos(wd * u) + (z * w / wd) * Math.sin(wd * u));
+  return u > 2.6 ? 1 : v;
+}
+function track(v0, spring = false) {
   const keys = [{ t: -1e9, v: v0, b: 0.001 }];
+  const ease = spring ? settle : smooth;
   return {
     keys,
     add(t, v, b) { keys.push({ t, v, b: Math.max(0.001, b) }); keys.sort((a, c) => a.t - c.t); },
-    at(t, ev) { let cur = ev ? ev(keys[0].v, t) : keys[0].v; for (let i = 1; i < keys.length; i++) { const K = keys[i]; if (t < K.t) break; const k = smooth((t - K.t) / K.b), nv = ev ? ev(K.v, t) : K.v; cur = k >= 1 ? nv : mixVals(cur, nv, k); } return cur; },
+    at(t, ev) { let cur = ev ? ev(keys[0].v, t) : keys[0].v; for (let i = 1; i < keys.length; i++) { const K = keys[i]; if (t < K.t) break; const u = (t - K.t) / (spring ? K.b * 1.4 : K.b), k = ease(u), nv = ev ? ev(K.v, t) : K.v; cur = (spring ? u > 2.6 : k >= 1) ? nv : mixVals(cur, nv, k); } return cur; },
   };
 }
+// held hold-state: 0..1 ramp of an item between its at/until times (0.18 s in and out)
+const itemK = (it, t) => (it.hidden ? 0 : smooth((t - it.t0) / 0.18) * smooth((it.t1 - t) / 0.18));
+// a value that holds, then moves quickly to a new random value about every `period` seconds (eye darts, glances)
+function stepNoise(t, period, seed) { const u = t / period, i = Math.floor(u), f = u - i, v = (n) => (core.hash(`${seed}:${n}`) / 4294967296) * 2 - 1; return lerp(v(i), v(i + 1), smooth((f - 0.86) / 0.14)); }
 
 // ---------- arm poses ----------
 // Each arm: target (tx, ty) relative to its shoulder joint (tx > 0 = outward on that side), elbow bend (1 out, 0 down, -1 in),
 // hand shape, hand angle ha in degrees (0 = fingers down, 90 = outward, 180 = up, -90 = inward) or haf: 1 = follow the forearm.
 // L / R are the arms on the LEFT / RIGHT of the screen as drawn (before any flip).
-const ARM0 = { tx: 2.5, ty: 55, ha: 0, haf: 1, fore: 0, short: 0, wave: 0, bend: 1, hand: 'relaxed', rub: 0, count: 0, write: 0, swirl: 0, run: 0, show: 1 };
+// gp: 1 = (tx, ty) is where the GRIP point goes (the wrist is placed so the held prop lands there), 0 = the wrist.
+// abs: 1 = tx is measured from the body centre line (both hands around one prop), 0 = outward from the shoulder.
+// ox: extra x of that centre (abs only). fwd: 1 = this hand is in front of the chest, so on a turned body the far arm's
+// forearm and hand are drawn over the torso instead of behind it.
+const ARM0 = { tx: 2.5, ty: 55, ha: 0, haf: 1, fore: 0, short: 0, wave: 0, bend: 1, hand: 'relaxed', rub: 0, count: 0, write: 0, swirl: 0, run: 0, show: 1, gp: 0, abs: 0, ox: 0, fwd: 0 };
 const dn = (B) => ({ tx: 2.5 * B.hs, ty: (B.ua + B.fa) * 0.965 });
 export const POSES = {
   down: (B) => ({ L: dn(B), R: dn(B) }),
   hips: (B) => { const a = { tx: B.hw - B.sx + 4 * B.hs, ty: B.hipY - B.shJ + 1 * B.hs, bend: 1, hand: 'flat', ha: -40, haf: 0 }; return { L: a, R: a }; },
-  crossed: (B) => ({ L: { tx: -1.72 * B.sx, ty: 24 * B.hs, bend: 0, hand: 'none' }, R: { tx: -1.78 * B.sx, ty: 21 * B.hs, bend: 0, hand: 'grip', ha: -35, haf: 0 }, order: 1 }),
+  crossed: (B) => ({ L: { tx: -1.72 * B.sx, ty: 24 * B.hs, bend: 0, hand: 'none', fwd: 1 }, R: { tx: -1.78 * B.sx, ty: 21 * B.hs, bend: 0, hand: 'grip', ha: -35, haf: 0, fwd: 1 }, order: 1 }),
   shrug: (B) => { const a = { tx: 16 * B.hs, ty: 22 * B.hs, bend: 0, hand: 'palmup', ha: 105, haf: 0 }; return { L: a, R: a, shrug: 1 }; },
-  chest: (B) => ({ L: dn(B), R: { tx: -B.sx - 1 * B.hs, ty: 15 * B.hs, bend: 0, hand: 'flat', ha: -95, haf: 0 } }),
+  chest: (B) => ({ L: dn(B), R: { tx: -B.sx - 1 * B.hs, ty: 15 * B.hs, bend: 0, hand: 'flat', ha: -95, haf: 0, fwd: 1 } }),
   point: (B, op = {}) => ({ L: dn(B), R: { tx: (op.dx ?? 60) * B.hs, ty: (op.dy ?? -6) * B.hs, bend: 0, hand: 'point', haf: 1 } }),
   wave: (B) => ({ L: dn(B), R: { tx: 20 * B.hs, ty: -34 * B.hs, bend: 1, hand: 'open', ha: 172, haf: 0, wave: 1 } }),
-  reach: (B, op = {}) => ({ L: dn(B), R: { tx: (op.dx ?? -8) * B.hs, ty: (op.dy ?? 12) * B.hs, bend: 0, hand: op.hand || 'palm', ha: op.ha ?? 178, haf: 0, fore: op.fore ?? 1 } }),
-  'hold-both': (B, op = {}) => { const a = { tx: (op.w ?? 17) * B.hs - B.sx, ty: (op.y ?? 26) * B.hs, bend: op.bend ?? 0, hand: op.hand || 'grip', ha: op.ha ?? 186, haf: 0, swirl: op.swirl || 0 }; return { L: a, R: a }; },
-  'hold-one': (B, op = {}) => ({ L: dn(B), R: { tx: (op.dx ?? 8) * B.hs - B.sx * 0.6, ty: (op.y ?? 22) * B.hs, bend: 0, hand: op.hand || 'grip', ha: op.ha ?? 172, haf: 0 } }),
-  facepalm: (B) => ({ L: dn(B), R: { tx: -B.sx + 1 * B.hs, ty: B.headCY - B.shJ + 2 * B.hs, bend: 1, short: 0.6, hand: 'open', ha: 174, haf: 0, sp: 0.3 } }),
+  reach: (B, op = {}) => ({ L: dn(B), R: { tx: (op.dx ?? -8) * B.hs, ty: (op.dy ?? 12) * B.hs, bend: 0, hand: op.hand || 'palm', ha: op.ha ?? 178, haf: 0, fore: op.fore ?? 1, fwd: 1 } }),
+  // both hands around one prop in front of the body: w = half the distance between the grip points (a held prop with
+  // anchors sets it by itself), y = grip height below the shoulder joint, x = shift of the prop from the body centre
+  'hold-both': (B, op = {}) => { const a = { tx: (op.w ?? 17) * B.hs, ty: (op.y ?? 26) * B.hs, abs: 1, gp: 1, ox: (op.x ?? 0) * B.hs, bend: op.bend ?? 0, hand: op.hand || 'grip', ha: op.ha ?? 186, haf: 0, swirl: op.swirl || 0, fwd: 1 }; return { L: a, R: a }; },
+  // the right-of-screen hand holds something: dx = outward from the shoulder, y = below the shoulder joint (grip point);
+  // the elbow points out for low holds and down for chest-high or raised ones (bend overrides)
+  'hold-one': (B, op = {}) => ({ L: dn(B), R: { tx: (op.dx ?? 8) * B.hs - B.sx * 0.6, ty: (op.y ?? 22) * B.hs, gp: 1, bend: op.bend ?? ((op.y ?? 22) > 30 ? 1 : 0), hand: op.hand || 'grip', ha: op.ha ?? 172, haf: 0, fwd: op.fwd ?? 1 } }),
+  // forearms resting on a table or counter: top = the surface's world y (a set's table.top / counter.top), w = hand spacing
+  table: (B, op = {}) => { const top = op.top != null ? (op.top - B.wy) / B.ws : B.hipY - 10 * B.hs; const a = { tx: (op.w ?? 10) * B.hs, ty: top - B.shJ - 2.2 * B.hs, abs: 1, ox: (op.x ?? 0) * B.hs, bend: 1, hand: op.hand || 'flat', ha: op.ha ?? -64, haf: 0, fwd: 1 }; return { L: a, R: a }; },
+  facepalm: (B) => ({ L: dn(B), R: { tx: -B.sx + 1 * B.hs, ty: B.headCY - B.shJ + 2 * B.hs, bend: 1, short: 0.6, hand: 'open', ha: 174, haf: 0, sp: 0.3, fwd: 1 } }),
   cheer: (B) => { const a = { tx: 13 * B.hs, ty: -54 * B.hs, bend: 1, hand: 'fist', ha: 180, haf: 0 }; return { L: a, R: a }; },
-  count: (B) => { const a = { tx: 8 * B.hs - B.sx, ty: 33 * B.hs, bend: 1, hand: 'relaxed', ha: -12, haf: 0, count: 1 }; return { L: a, R: a }; },
-  think: (B) => ({ L: { tx: -1.25 * B.sx, ty: 26 * B.hs, bend: 0, hand: 'none' }, R: { tx: -B.sx + 3 * B.hs, ty: B.chinY - B.shJ + 4 * B.hs, bend: 1, short: 0.45, hand: 'fist', ha: 175, haf: 0 }, order: 1 }),
-  rub: (B) => { const a = { tx: 2.5 * B.hs - B.sx, ty: 25 * B.hs, bend: 1, hand: 'flat', ha: 178, haf: 0, rub: 1 }; return { L: a, R: a }; },
+  count: (B) => { const a = { tx: 8 * B.hs - B.sx, ty: 33 * B.hs, bend: 1, hand: 'relaxed', ha: -12, haf: 0, count: 1, fwd: 1 }; return { L: a, R: a }; },
+  think: (B) => ({ L: { tx: -1.25 * B.sx, ty: 26 * B.hs, bend: 0, hand: 'none', fwd: 1 }, R: { tx: -B.sx + 3 * B.hs, ty: B.chinY - B.shJ + 4 * B.hs, bend: 1, short: 0.45, hand: 'fist', ha: 175, haf: 0, fwd: 1 }, order: 1 }),
+  rub: (B) => { const a = { tx: 2.5 * B.hs - B.sx, ty: 25 * B.hs, bend: 1, hand: 'flat', ha: 178, haf: 0, rub: 1, fwd: 1 }; return { L: a, R: a }; },
   run: (B) => { const a = { tx: 6 * B.hs, ty: 22 * B.hs, bend: 0, hand: 'fist', ha: 160, haf: 0, run: 1 }; return { L: a, R: a }; },
-  write: (B) => ({ L: { tx: 12 * B.hs - B.sx, ty: 34 * B.hs, bend: 1, hand: 'flat', ha: -70, haf: 0 }, R: { tx: 4 * B.hs - B.sx * 0.5, ty: 33 * B.hs, bend: 1, hand: 'pinch', ha: -25, haf: 0, write: 1 } }),
+  write: (B) => ({ L: { tx: 12 * B.hs - B.sx, ty: 34 * B.hs, bend: 1, hand: 'flat', ha: -70, haf: 0, fwd: 1 }, R: { tx: 4 * B.hs - B.sx * 0.5, ty: 33 * B.hs, bend: 1, hand: 'pinch', ha: -25, haf: 0, write: 1, fwd: 1 } }),
   fist: (B) => ({ L: dn(B), R: { tx: 8 * B.hs, ty: 2 * B.hs, bend: 0, hand: 'fist', ha: 178, haf: 0 } }),
-  carry: (B) => ({ L: dn(B), R: { tx: -2 * B.hs, ty: -6 * B.hs, bend: 0, hand: 'grip', ha: 185, haf: 0 } }),
+  carry: (B) => ({ L: dn(B), R: { tx: -2 * B.hs, ty: -6 * B.hs, gp: 1, bend: 0, hand: 'grip', ha: 185, haf: 0 } }),
   'hands-up': (B) => { const a = { tx: 22 * B.hs, ty: -38 * B.hs, bend: 1, hand: 'open', ha: 172, haf: 0 }; return { L: a, R: a }; },
 };
 function flatArm(pre, a, out) {
   const A = { ...ARM0, ...a }, H = HANDS[A.hand] || HANDS.relaxed;
-  for (const k of ['tx', 'ty', 'ha', 'haf', 'fore', 'short', 'wave', 'bend', 'rub', 'count', 'write', 'swirl', 'run']) out[pre + k] = A[k];
+  for (const k of ['tx', 'ty', 'ha', 'haf', 'fore', 'short', 'wave', 'bend', 'rub', 'count', 'write', 'swirl', 'run', 'gp', 'abs', 'ox', 'fwd']) out[pre + k] = A[k];
   for (let i = 0; i < 4; i++) out[pre + 'c' + i] = a['c' + i] ?? H.c[i];
   out[pre + 'sp'] = a.sp ?? H.sp; out[pre + 'th'] = a.th ?? H.th; out[pre + 'pm'] = a.pm ?? H.pm; out[pre + 'hide'] = H.hide ? 1 : 0;
 }
@@ -215,7 +260,11 @@ function ik(S, T, a, b, s, bend) {
   if (bend > 0.3) { if (px * s < 0 || (Math.abs(px) < 0.25 && py < 0)) { px = -px; py = -py; } }
   else if (bend < -0.3) { if (px * s > 0) { px = -px; py = -py; } }
   else if (py < 0) { px = -px; py = -py; }
-  return { E: [S[0] + ux * al + px * h, S[1] + uy * al + py * h], W: [S[0] + dx, S[1] + dy] };
+  let E = [S[0] + ux * al + px * h, S[1] + uy * al + py * h];
+  // a folded arm never sticks its elbow up beside the head unless the hand itself is raised: take the other solution
+  const E2 = [S[0] + ux * al - px * h, S[1] + uy * al - py * h];
+  if (E[1] < S[1] - 0.15 * a && dy > -0.5 * a && E2[1] > E[1]) E = E2;
+  return { E, W: [S[0] + dx, S[1] + dy] };
 }
 
 // ---------- the person ----------
@@ -250,8 +299,11 @@ function makePerson(S, o) {
   const ph = R0.r(0, 10);
   const A = { o, L, x: o.x ?? 0, y: o.y ?? 0, scale: o.scale ?? 1, alpha: 1, hidden: false, rot: 0, items: [], moves: [], talks: [] };
   const tt = (v, d = 0) => S.tt(v, d);
-  const ex = track(o.expr || 'neutral'), po = track({ name: o.pose || 'down', op: o.poseOpts || {} }), st = track({ sit: 0, crouch: 0, lean: 0, ...stanceVals(o.stance || 'stand') });
-  const gz = track({ gx: o.gaze?.[0] ?? 0, gy: o.gaze?.[1] ?? 0 }), tn = track({ body: o.turn ?? 0, head: o.headTurn ?? o.turn ?? 0 }), hd = track({ tilt: o.tilt ?? 0, nod: o.nod ?? 0 });
+  // poses, turns and head moves blend with a spring (a little follow-through); expressions and stances with a smooth ease
+  const ex = track(o.expr || 'neutral'), po = track({ name: o.pose || 'down', op: o.poseOpts || {} }, o.spring !== false), st = track({ sit: 0, crouch: 0, lean: 0, ...stanceVals(o.stance || 'stand') });
+  const gz = track({ gx: o.gaze?.[0] ?? 0, gy: o.gaze?.[1] ?? 0 }), tn = track({ body: o.turn ?? 0, head: o.headTurn ?? o.turn ?? 0 }, o.spring !== false), hd = track({ tilt: o.tilt ?? 0, nod: o.nod ?? 0 }, o.spring !== false);
+  const idle = o.idle ?? 1; // 0 = a frozen pose (no sway, drift, glances)
+  A.isActor = true; A.seed = seed; A.depth = o.depth ?? 1;
   // ---- API ----
   A.expr = (name, at = 0, blend = 0.25) => { ex.add(tt(at), name, blend); return A; };
   A.pose = (name, at = 0, blend = 0.35, op = {}) => { if (!POSES[name]) console.warn('toon-pov: no pose', name); po.add(tt(at), { name, op }, blend); return A; };
@@ -263,46 +315,106 @@ function makePerson(S, o) {
   A.move = (m) => { const mm = { ...m, t0: tt(m.t0, 0), t1: tt(m.t1, S.dur), from: m.from || null, gait: m.gait || 'walk' }; A.moves.push(mm); A.moves.sort((a, b) => a.t0 - b.t0); return A; };
   A.place = (x, y) => { A.x = x; if (y != null) A.y = y; return A; };
   A.talk = (t0, t1, amt = 1) => { A.talks.push([tt(t0), tt(t1, S.dur), amt]); return A; };
-  // hold(draw(ctx, t, info), { hand: 'R' | 'L' | 'both', at, until, rotate, dx, dy }) -> the item handle (set .hidden later)
-  A.hold = (draw, ho = {}) => { const it = { draw, hand: ho.hand || 'R', t0: tt(ho.at, -1e9), t1: tt(ho.until, 1e9), rotate: ho.rotate ?? (ho.hand === 'both'), dx: ho.dx || 0, dy: ho.dy || 0, behind: !!ho.behind, hidden: false }; A.items.push(it); return it; };
-  A.headPos = (t = 0) => { const F = A.frame(t); return [A.x + F.mx * A.scale + F.hx * A.scale * (F.mirror ? -1 : 1), A.y + F.hy * A.scale]; };
+  // hold(draw(ctx, t, info), opts) -> the item handle (set .hidden later). The prop is parented to the hand: it is drawn in
+  // grip space (see GRIPS) and moves and turns with the wrist. opts:
+  //   hand 'R' | 'L' | 'both' (screen side); grip 'wrap' (default one hand) | 'pinch' (default both) | 'hook' | 'rest'
+  //   anchor [x, y]: the point of the prop (its own units, cm) that sits in the grip, e.g. a spot on a handle or an edge
+  //   axis (deg): the prop direction that runs along the knuckle line (default -90 = the prop's up, for upright tools)
+  //   angle (deg): point the prop's axis this way on screen (-90 = up, 0 = right, 90 = down); the wrist turns to match\n  //   tilt (deg): turn the prop in the hand;  ha: hand angle while holding (overrides the pose; 0 down, 90 out, 180 up, -90 in)
+  //   both hands: anchors [[xL, yL], [xR, yR]] = where each hand grips; the hands are placed on them (prop keeps its size)
+  //   upright: keep the prop's own up (hanging bags, lanterns, cups); swing: pendulum sway for upright props (0..2)
+  //   at, until (seconds or words), dx, dy (nudge), mirror (draw mirrored with a mirrored character; default keeps text readable)
+  //   crop: the prop may run off the frame (a rope, a long pole): framing ignores it and the check allows it
+  //   name: what the check calls it;  box [x0, y0, x1, y1]: its extent in its own units (when it draws nothing measurable)
+  A.hold = (draw, ho = {}) => {
+    const hand = ho.hand || 'R', grip = ho.grip || (hand === 'both' ? 'pinch' : 'wrap'), G = GRIPS[grip] || GRIPS.wrap;
+    if (!GRIPS[grip]) console.warn('toon-pov: no grip', grip);
+    const it = { draw, hand, grip, t0: tt(ho.at, -1e9), t1: tt(ho.until, 1e9), anchor: ho.anchor || [0, 0], anchors: ho.anchors || null, axis: ho.axis ?? -90, tilt: ho.tilt || 0, ha: ho.ha ?? null, angle: ho.angle ?? null, upright: ho.upright ?? !!G.upright, swing: ho.swing ?? 1, rotate: ho.rotate ?? true, dx: ho.dx || 0, dy: ho.dy || 0, mirror: !!ho.mirror, box: ho.box || null, crop: !!ho.crop, hidden: false, name: ho.name || 'prop' };
+    A.items.push(it); return it;
+  };
+  // (mx, my, sway are world offsets: the draw translates by them before scaling)
+  A.headPos = (t = 0) => { const F = A.frame(t); return [A.x + F.mx + F.sway * 0.5 + (F.hx + Math.sin(F.phi) * 1.4 * F.B.hs) * A.scale * (F.mirror ? -1 : 1), A.y + F.my + F.hy * A.scale]; };
+  // world-space head box (hat included) for framing and checks
+  A.headBox = (t = 0) => {
+    const F = A.frame(t), s = A.scale, hS = F.B.headS, top = L.hat === 'top' ? 34.5 : L.hat ? 26 : L.hair === 'bun' ? 25 : 18.6, hw = (L.hat === 'brim' ? 19.5 : L.hat === 'top' ? 14.5 : 13.6) * hS;
+    const cx = A.x + F.mx + F.sway * 0.5 + (F.hx + Math.sin(F.phi) * 1.4 * F.B.hs) * (F.mirror ? -1 : 1) * s, cy = A.y + F.my + F.hy * s;
+    // h = height with the hat (what must fit), hf = the head itself (what shot sizes are measured on, so hats don't change them)
+    return { x0: cx - hw * s, x1: cx + hw * s, y0: cy - top * hS * s, y1: cy + 16.2 * hS * s, eyeY: cy, cx, h: (top + 16.2) * hS * s, hf: 34.8 * hS * s };
+  };
   if (o.expr && typeof o.expr === 'string' && !EXPRS[o.expr]) console.warn('toon-pov: no expression', o.expr);
 
   // ---- per-frame state ----
   A.frame = (t) => {
     const E = ex.at(t, (v) => exprVals(v));
-    const SV = st.at(t), TN = tn.at(t), GZ = gz.at(t), HD = hd.at(t);
+    const SV = st.at(t), GZ = gz.at(t), HD = hd.at(t);
+    // overlap: the head turns first and the body follows a beat later
+    const TNh = tn.at(t), TNb = tn.at(t - 0.1), TN = { body: TNb.body, head: TNh.head };
     const mirror = (!!o.flip) !== (TN.body < 0);
     const ta = clamp(Math.abs(TN.body)), hta = clamp(Math.abs(TN.head)), headFlip = hta > 0.01 && Math.sign(TN.head) * (o.flip ? -1 : 1) * (mirror ? -1 : 1) < 0;
     const hs = L.H / 176, bd = L.body, headS = hs * L.headScale;
-    // position + walking
-    let mx = 0, my = 0, phase = 0, walk = 0, gait = 'walk';
+    // position + walking: moves ease in and out (no constant-speed slides); the step cycle follows the distance covered
+    // and the leg swing follows the speed, so planted feet stay put on the ground
+    let mx = 0, my = 0, phase = 0, walk = 0, gait = 'walk', wdir = 1, dirX = 1, cycleL = 132 * hs;
     for (const m of A.moves) {
       const from = m.from || [A.x + mx, A.y + my];
       if (t < m.t0) break;
-      const k = (core.EASE[m.ease || 'linear'] || core.EASE.linear)((t - m.t0) / Math.max(1e-3, m.t1 - m.t0)), dist = Math.hypot(m.to[0] - from[0], m.to[1] - from[1]);
+      const ease = core.EASE[m.ease || 'inOut'] || core.EASE.inOut, dur = Math.max(1e-3, m.t1 - m.t0), u = (t - m.t0) / dur;
+      const k = ease(u), dist = Math.hypot(m.to[0] - from[0], m.to[1] - from[1]);
       mx = lerp(from[0], m.to[0], k) - A.x; my = lerp(from[1], m.to[1], k) - A.y;
-      gait = m.gait; const stride = (gait === 'run' ? 125 : 68) * hs;
-      phase = (dist * k) / stride * Math.PI * 2;
-      walk = t < m.t1 ? smooth((t - m.t0) / 0.2) * smooth((m.t1 - t) / 0.2) : 0;
+      gait = m.gait; cycleL = (gait === 'run' ? 210 : 132) * hs;
+      phase = (dist * k) / (cycleL * A.scale) * Math.PI * 2;
+      wdir = Math.sign(m.to[0] - from[0]) || 1; dirX = dist > 0 ? Math.abs(m.to[0] - from[0]) / dist : 1;
+      const kd = (ease(u + 0.02) - ease(u - 0.02)) / 0.04; // speed relative to an even pace
+      walk = t < m.t1 ? smooth(clamp(kd / 0.85)) * smooth(u / 0.05) : 0;
     }
     const run = gait === 'run' ? walk : 0;
     const B = { hs, headS, sw: bd.sw * hs, ww: bd.ww * hs, hw: bd.hw * hs, belly: bd.belly, chest: bd.chest, neckW: bd.neck * hs, ua: 30.5 * hs * (L.fem ? 0.96 : 1), fa: 27.5 * hs * (L.fem ? 0.96 : 1) };
     const crouch = clamp(SV.crouch), sit = clamp(SV.sit) * (1 - crouch), lean = clamp(SV.lean + 0.55 * crouch + 0.25 * run, 0, 1.3);
     const drop = (42 * sit + 50 * crouch) * hs;
-    const breath = Math.sin(t * 1.62 + ph), bob = walk * Math.abs(Math.sin(phase)) * (2.2 + 3 * run) * hs;
+    const breath = Math.sin(t * 1.62 + ph), bob = walk * (0.5 + 0.5 * Math.cos(2 * phase - 1.2 * Math.PI)) * (2.2 + 3 * run) * hs;
     const tremble = E.tremble > 0 ? noise1(t * 22, 'tr' + seed) * E.tremble * 0.45 : 0;
-    const sway = noise1(t * 0.33, 'sw' + seed) * 0.6 * (1 - walk);
-    const Bp = { ...B, ...B2(B, L, hs, drop, lean, breath, bob, E, HD, sit) };
-    const P0 = po.at(t, (v, tt2) => flatPose((POSES[v.name] || POSES.down)(Bp, v.op || {}, tt2), mirror));
+    // idle: a slow weight shift plus a little sway (world units)
+    const sway = (noise1(t * 0.33, 'sw' + seed) * 0.6 + noise1(t * 0.13, 'ws' + seed) * 0.9) * (1 - walk) * idle;
+    const Bp = { ...B, ...B2(B, L, hs, drop, lean, breath, bob, E, HD, sit), wy: A.y + my, ws: A.scale };
+    const evp = (v, tt2) => flatPose((POSES[v.name] || POSES.down)(Bp, v.op || {}, tt2), mirror);
+    // overlap: arms move now, the hand shape and wrist angle settle a beat later
+    const P0 = po.at(t, evp), Pl = po.at(t - 0.07, evp);
+    for (const pre of ['L', 'R']) for (const k of ['c0', 'c1', 'c2', 'c3', 'sp', 'th', 'pm', 'ha']) P0[pre + k] = Pl[pre + k];
+    // held props: the hand closes into the prop's grip, takes its angle, and two-hand props set the hand spacing
+    const grip = { L: null, R: null }, held = [];
+    for (const it of A.items) {
+      const k = itemK(it, t); if (k <= 0) continue;
+      held.push(it);
+      const sides = it.hand === 'both' ? ['L', 'R'] : [mirror ? (it.hand === 'R' ? 'L' : 'R') : it.hand];
+      const H = HANDS[(GRIPS[it.grip] || GRIPS.wrap).hand];
+      for (const sd of sides) {
+        grip[sd] = it.grip;
+        for (let i = 0; i < 4; i++) P0[sd + 'c' + i] = lerp(P0[sd + 'c' + i], H.c[i], k);
+        P0[sd + 'sp'] = lerp(P0[sd + 'sp'], H.sp, k); P0[sd + 'th'] = lerp(P0[sd + 'th'], H.th, k); P0[sd + 'pm'] = lerp(P0[sd + 'pm'], H.pm, k); P0[sd + 'hide'] = 0;
+        let ha = it.ha ?? (it.hand === 'both' && it.grip === 'pinch' ? -128 : null);
+        // angle: the prop's axis points this way on screen; turn the wrist so the knuckle line follows it ('thumb' grips:
+        // fingers into the prop; otherwise the turn closest to the pose's own hand angle)
+        if (ha == null && it.angle != null && it.hand !== 'both' && !it.upright) {
+          const s = sd === 'L' ? -1 : 1, thS = it.angle * D2R, thL = mirror ? Math.PI - thS : thS;
+          let rot;
+          if ((GRIPS[it.grip] || GRIPS.wrap).order === 'thumb') { const I = [Math.cos(thS + Math.PI / 2) * (mirror ? -1 : 1), Math.sin(thS + Math.PI / 2)]; rot = Math.atan2(-I[0], I[1]); }
+          else { const r0 = -s * P0[sd + 'ha'] * D2R, f0 = [-Math.sin(r0), Math.cos(r0)]; rot = -Math.sin(thL) * f0[0] + Math.cos(thL) * f0[1] >= 0 ? thL : thL + Math.PI; }
+          ha = -s * rot / D2R;
+        }
+        if (ha != null) { const h0 = P0[sd + 'ha']; while (ha - h0 > 180) ha -= 360; while (ha - h0 < -180) ha += 360; P0[sd + 'ha'] = lerp(h0, ha, k); P0[sd + 'haf'] = lerp(P0[sd + 'haf'], 0, k); }
+      }
+      if (it.hand === 'both' && it.anchors) { const span = Math.hypot(it.anchors[1][0] - it.anchors[0][0], it.anchors[1][1] - it.anchors[0][1]); for (const sd of ['L', 'R']) if (P0[sd + 'abs'] > 0.5) P0[sd + 'tx'] = lerp(P0[sd + 'tx'], span / 2, k); }
+    }
     B.shrug = P0.shrug;
     const BB = B2(B, L, hs, drop, lean, breath, bob, E, HD, sit, P0.shrug); Object.assign(B, BB);
     const phi = ta * 82 * D2R;
     let talkAmt = 0; for (const [a0, a1, amt] of A.talks) if (t >= a0 && t < a1) talkAmt = Math.max(talkAmt, amt * Math.max(0, 0.18 + 0.32 * noise1(t * 9, 'tk' + seed)) * smooth((t - a0) / 0.08) * smooth((a1 - t) / 0.08));
-    return { E, SV, TN, GZ, HD, B, P: P0, L, armK: L.body.arm, blinkList: blinks, talkAmt, mirror, ta, hta, headFlip, phi, mx, my: my - bob * 0.5, phase, walk, run, sit, crouch, lean, breath, tremble, sway, hx: B.hx + sway * 0.4 + tremble, hy: B.headCY, t };
+    return { E, SV, TN, GZ, HD, B, P: P0, L, armK: L.body.arm, blinkList: blinks, talkAmt, mirror, ta, hta, headFlip, phi, mx, my: my - bob * 0.5, phase, walk, run, sit, crouch, lean, breath, tremble, sway, hx: B.hx + sway * 0.4 + tremble, hy: B.headCY, t, grip, held, wdir: wdir * (mirror ? -1 : 1), dirX, cycleL, idle, seed };
   };
   // ---- drawing ----
-  A.draw = (ctx, t) => {
+  // part: 'all' | 'body' (everything but the near arms, hands and held props) | 'arms' (just those) |
+  //       { hand: 'L' | 'R' } or { item } (one hand or one held prop alone: used by the layout checks)
+  A.draw = (ctx, t, part = 'all') => {
     if (A.hidden || A.alpha <= 0) return;
     const F = A.frame(t);
     ctx.save();
@@ -311,7 +423,7 @@ function makePerson(S, o) {
     if (A.rot) ctx.rotate(A.rot * D2R);
     ctx.scale(A.scale * (F.mirror ? -1 : 1), A.scale);
     F.far = zoomOf(ctx) * 32 * F.B.headS < 46;
-    drawPerson(ctx, A, F, t);
+    drawPerson(ctx, A, F, t, part);
     ctx.restore();
   };
   return A;
@@ -331,7 +443,7 @@ function B2(B, L, hs, drop, lean, breath, bob, E, HD, sit, shrug = 0) {
 }
 
 // ---------- body drawing ----------
-function drawPerson(ctx, A, F, t) {
+function drawPerson(ctx, A, F, t, part = 'all') {
   const L = A.L, B = F.B, O = L.outfit, hs = B.hs, phi = F.phi, c = Math.cos(phi), sn = Math.sin(phi);
   const skin = F.E.sick > 0 ? mix(L.skin, '#a9c07e', 0.4 * F.E.sick) : L.skin;
   // torso cross-sections: [y, half-width, front depth, back depth]
@@ -355,31 +467,92 @@ function drawPerson(ctx, A, F, t) {
   // shoulder joints (L = screen-left, s = -1)
   const joint = (s) => [s * B.sx * c - 0.12 * B.sw * sn, B.shJ];
   const arms = { L: armGeom(F, -1, joint(-1), skin), R: armGeom(F, 1, joint(1), skin) };
-  const farSide = F.ta > 0.3 ? 'R' : null;
-  // 1) long hair behind everything
-  if (L.hair === 'long') headSpace(ctx, F, () => drawHairBack(ctx, L, F));
-  // 2) far arm behind the torso
-  if (farSide) { ctx.save(); drawArm(ctx, L, F, arms[farSide], true); ctx.restore(); }
-  // 3) legs, skirt
-  drawLegs(ctx, L, F, skin);
-  if (O.skirt) drawSkirt(ctx, L, F);
-  // 4) torso + clothing
-  drawTorso(ctx, L, F, torso, TX, skin);
-  // 5) neck + neckline + head
-  drawNeck(ctx, L, F, skin);
-  headSpace(ctx, F, () => drawHead(ctx, L, F, skin));
-  // 6) arms, hands, held items, thumbs
-  const sides = F.P.order ? ['L', 'R'] : ['L', 'R'];
-  const hands = {};
-  for (const sd of sides) { const G = arms[sd]; hands[sd] = handPose(F, G, sd === 'L' ? -1 : 1, skin); }
-  if (F.P.order) { // crossed: draw each arm complete in turn (R on top)
-    for (const sd of sides) { if (sd !== farSide) drawArm(ctx, L, F, arms[sd], false); drawHandBody(ctx, hands[sd]); drawThumb(ctx, hands[sd]); }
-  } else {
-    for (const sd of sides) if (sd !== farSide) drawArm(ctx, L, F, arms[sd], false);
-    for (const sd of sides) drawHandBody(ctx, hands[sd]);
+  // far arm (turned body): behind the torso, except the forearm and hand of a hand that works in front of the chest
+  const hands = { L: handPose(F, arms.L, -1, skin), R: handPose(F, arms.R, 1, skin) };
+  F.torsoP = torso.p;
+  const placed = F.held.map((it) => itemPlace(F, it, hands, t)).filter(Boolean);
+  const farSide = F.ta > 0.3 ? 'R' : null, farFront = !!farSide && (F.P[farSide + 'fwd'] > 0.5 || placed.some((p) => p.both));
+  if (typeof part === 'object') { // one hand or one prop alone, for the layout checks
+    if (part.hand) { const sd = F.mirror ? (part.hand === 'R' ? 'L' : 'R') : part.hand, H = hands[sd]; if (H && !(H.hide > 0.5)) drawHandWhole(ctx, H); }
+    if (part.item) { const p = placed.find((q) => q.it === part.item); if (p) drawPlaced(ctx, F, p, t); }
+    return;
   }
-  drawItems(ctx, A, F, hands, t);
-  if (!F.P.order) for (const sd of sides) drawThumb(ctx, hands[sd]);
+  const bodyPart = part === 'all' || part === 'body', armPart = part === 'all' || part === 'arms';
+  if (bodyPart) {
+    // 1) long hair behind everything
+    if (L.hair === 'long') headSpace(ctx, F, () => drawHairBack(ctx, L, F));
+    // 2) far arm behind the torso (its hand and props too, unless that hand works in front of the chest)
+    if (farSide) { ctx.save(); drawArm(ctx, L, F, arms[farSide], true, farFront ? 'upper' : 'all'); ctx.restore(); if (!farFront) drawHands(ctx, F, [farSide], hands, placed, t); }
+    // 3) legs, skirt
+    drawLegs(ctx, L, F, skin);
+    if (O.skirt) drawSkirt(ctx, L, F);
+    // 4) torso + clothing
+    drawTorso(ctx, L, F, torso, TX, skin);
+    // 5) neck + neckline + head
+    drawNeck(ctx, L, F, skin);
+    headSpace(ctx, F, () => drawHead(ctx, L, F, skin));
+  }
+  if (!armPart) return;
+  // 6) arms, then hands and held props in grip order (see GRIPS)
+  if (farSide && farFront) drawArm(ctx, L, F, arms[farSide], true, 'fore');
+  const near = ['L', 'R'].filter((sd) => sd !== farSide), front = farFront ? ['L', 'R'] : near;
+  if (F.P.order) { // crossed: draw each arm complete in turn (R on top)
+    for (const sd of ['L', 'R']) { if (sd !== farSide) drawArm(ctx, L, F, arms[sd], false); if (front.includes(sd)) drawHands(ctx, F, [sd], hands, placed, t); }
+  } else {
+    for (const sd of near) drawArm(ctx, L, F, arms[sd], false);
+    drawHands(ctx, F, front, hands, placed, t);
+  }
+}
+// hands of the given sides with their held props: 'behind' grips draw the prop first and the whole hand over it (fingers
+// wrap the handle), 'thumb' grips put the palm and fingers behind the prop and the thumb over it, 'over' puts the prop on top
+function drawHands(ctx, F, sides, hands, placed, t) {
+  const mine = placed.filter((p) => p.sides.some((sd) => sides.includes(sd)) && p.sides.every((sd) => sides.includes(sd) || p.sides.length === 1));
+  const order = (sd) => { const p = mine.find((q) => q.sides.includes(sd)); return p ? (GRIPS[p.it.grip] || GRIPS.wrap).order : null; };
+  for (const sd of sides) { const o = order(sd); if (o === 'over') drawHandWhole(ctx, hands[sd]); else if (o !== 'behind') drawHandBody(ctx, hands[sd]); }
+  for (const p of mine) drawPlaced(ctx, F, p, t);
+  for (const sd of sides) { const o = order(sd); if (o === 'behind') drawHandWhole(ctx, hands[sd]); else if (o !== 'over') drawThumb(ctx, hands[sd]); }
+}
+// where a held prop goes this frame. One hand: at the grip point, turned with the wrist (or kept upright). Both hands: its
+// anchors on the two grip points (centre + angle between them), real size.
+function itemPlace(F, it, hands, t) {
+  if (it.hand === 'both') {
+    const a = gripOf(hands.L, it.grip), b = gripOf(hands.R, it.grip), ang = Math.atan2(b[1] - a[1], b[0] - a[0]), span = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    let ax = 0, ay = 0, aang = 0;
+    if (it.anchors) { ax = (it.anchors[0][0] + it.anchors[1][0]) / 2; ay = (it.anchors[0][1] + it.anchors[1][1]) / 2; aang = Math.atan2(it.anchors[1][1] - it.anchors[0][1], it.anchors[1][0] - it.anchors[0][0]); }
+    // drawn mirrored characters keep the prop readable: un-mirror around the grip midpoint
+    return { it, sides: ['L', 'R'], x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2, rot: it.rotate ? (F.mirror ? -ang - aang : ang - aang) : 0, ax, ay, span, angle: ang, both: true, unit: hands.L.s };
+  }
+  const sd = F.mirror ? (it.hand === 'R' ? 'L' : 'R') : it.hand, H = hands[sd];
+  if (!H || H.hide > 0.5 || H.s <= 0) return null;
+  const [x, y] = gripOf(H, it.grip);
+  const sw = it.upright ? (Math.sin(F.phase + (sd === 'R' ? Math.PI : 0)) * 0.16 * F.walk + noise1(t * 0.9, 'sw' + F.seed + sd) * 0.04 * F.idle) * it.swing : 0;
+  return { it, sides: [sd], x, y, H, sw, span: 0, angle: H.rot, both: false, unit: H.s };
+}
+function drawPlaced(ctx, F, p, t) {
+  const it = p.it;
+  ctx.save(); ctx.translate(p.x + (F.mirror ? -it.dx : it.dx), p.y + it.dy);
+  if (p.both) {
+    if (F.mirror && !it.mirror) ctx.scale(-1, 1);
+    ctx.rotate(p.rot); ctx.translate(-p.ax, -p.ay);
+    it.draw(ctx, t, { span: p.span, angle: p.angle, hand: 'both', mirror: F.mirror, grip: it.grip, unit: p.unit });
+  } else if (it.upright || !it.rotate) {
+    ctx.rotate(p.sw); if (F.mirror && !it.mirror) ctx.scale(-1, 1);
+    ctx.rotate(it.tilt * D2R); ctx.translate(-it.anchor[0], -it.anchor[1]);
+    it.draw(ctx, t, { span: 0, angle: 0, hand: p.sides[0], mirror: F.mirror, grip: it.grip, unit: p.unit });
+  } else {
+    // grip space: x along the knuckles, y toward the fingertips; the prop's axis lies along x
+    const H = p.H, thumb = (GRIPS[it.grip] || GRIPS.wrap).order === 'thumb'; ctx.rotate(H.rot); ctx.scale(H.fx, 1);
+    let flipped = false;
+    if (it.angle != null) { // make the axis point at the requested angle (a 'thumb' grip keeps the prop's inside toward the fingers)
+      const th = (F.mirror ? 180 - it.angle : it.angle) * D2R, along = H.fx * Math.cos(H.rot) * Math.cos(th) + H.fx * Math.sin(H.rot) * Math.sin(th);
+      if (along < 0) { if (thumb) { ctx.scale(-1, 1); flipped = true; } else ctx.rotate(Math.PI); }
+    }
+    ctx.rotate((-it.axis + it.tilt) * D2R);
+    if ((F.mirror ? -1 : 1) * H.fx * (flipped ? -1 : 1) < 0 && !it.mirror && !(thumb && it.angle != null)) ctx.scale(-1, 1); // keep text on the prop readable
+    ctx.translate(-it.anchor[0], -it.anchor[1]);
+    it.draw(ctx, t, { span: 0, angle: H.rot, hand: p.sides[0], mirror: F.mirror, grip: it.grip, unit: p.unit });
+  }
+  ctx.restore();
 }
 // run fn with the context in head space (eye-line centre, head units, tilt, optional extra mirror)
 function headSpace(ctx, F, fn) {
@@ -401,10 +574,21 @@ function armGeom(F, s, S0, skin) {
   if (g('count') > 0) { ty += Math.max(0, Math.sin(t * 7 + (s > 0 ? 1.6 : 0))) * -2.2 * hs * g('count'); }
   if (g('write') > 0) { tx += Math.sin(t * 9) * 1.4 * hs * g('write'); ty += Math.sin(t * 23) * 0.5 * hs * g('write'); }
   if (g('swirl') > 0) { tx += Math.cos(t * 5.2) * 3 * hs * g('swirl') * s; ty += Math.sin(t * 5.2) * 1.4 * hs * g('swirl'); }
-  if (g('run') > 0 || F.walk > 0) { const sw = Math.sin(F.phase + (s > 0 ? Math.PI : 0)); ty -= Math.max(0, sw) * (2 + 6 * F.run) * hs * F.walk; tx += sw * (4 + 10 * F.run) * hs * F.walk * Math.sin(F.phi) * s; }
+  // arm swing while walking: opposite to the leg on the same side; arms busy with a prop swing less
+  if (g('run') > 0 || F.walk > 0) { const free = 1 - 0.85 * clamp(Math.max(g('abs'), g('gp'))), sw = Math.sin(F.phase + (s > 0 ? Math.PI : 0)) * free; ty -= Math.max(0, sw) * (2 + 6 * F.run) * hs * F.walk; tx += sw * (4 + 10 * F.run) * hs * F.walk * Math.sin(F.phi) * s; }
+  // idle drift: hands are never locked in place (less while gripping a prop)
+  if (F.idle > 0) { const k = F.idle * (1 - F.walk) * (g('gp') > 0.5 || g('abs') > 0.5 ? 0.45 : 1); tx += noise1(t * 0.42, 'ax' + pre + F.seed) * 0.9 * hs * k; ty += (noise1(t * 0.37, 'ay' + pre + F.seed) * 0.7 - F.breath * 0.3) * hs * k; }
   const fore = g('fore');
   const a = B.ua * (1 - 0.5 * fore) * (1 - 0.45 * g('short')), b = B.fa * (1 - 0.55 * fore);
-  const T = [S0[0] + s * tx, S0[1] + ty];
+  let T = [S0[0] + s * tx, S0[1] + ty];
+  // abs: tx is measured from the body centre (both hands around one prop); a turned body carries the prop toward its front
+  if (g('abs') > 0.01) T = [lerp(T[0], g('ox') + Math.sin(F.phi) * 12 * hs + s * tx, clamp(g('abs'))), T[1]];
+  // gp: T is where the grip point goes, so step the wrist back along the hand (the prop lands exactly at T)
+  if (g('gp') > 0.01) {
+    const rot = -s * g('ha') * D2R, fx = (s * Math.cos(rot)) < 0 ? -1 : 1, sc = 1.06 * hs * F.L.body.hand * (1 + 0.85 * fore);
+    const pt = (GRIPS[F.grip?.[pre]] || GRIPS.wrap).pt, gx = pt[0] * fx * sc, gy = pt[1] * sc, k = clamp(g('gp'));
+    T = [T[0] - (gx * Math.cos(rot) - gy * Math.sin(rot)) * k, T[1] - (gx * Math.sin(rot) + gy * Math.cos(rot)) * k];
+  }
   const { E, W } = ik(S0, T, a, b, s, g('bend'));
   const fdx = W[0] - E[0], fdy = W[1] - E[1];
   const foreAng = Math.atan2(s * fdx, fdy) / D2R;
@@ -421,41 +605,43 @@ function handPose(F, G, s, skin) {
   const sc = 1.06 * F.B.hs * F.L.body.hand * (1 + 0.85 * G.fore);
   return { x: G.W[0], y: G.W[1], rot, fx, s: sc, c0: P[pre + 'c0'], c1: P[pre + 'c1'], c2: P[pre + 'c2'], c3: P[pre + 'c3'], sp: P[pre + 'sp'], th: P[pre + 'th'], pm: P[pre + 'pm'], hide: P[pre + 'hide'], skin, side: pre };
 }
-function drawArm(ctx, L, F, G, behind) {
+// outline for an arm in front of the body: ink everywhere except inside the torso near the shoulder joint, so the sleeve
+// grows out of the shoulder instead of sitting on it like a balloon
+function silJoin(ctx, shapes, J, R, torsoP, k = 1) {
+  if (!torsoP) { sil(ctx, shapes, k); return; }
+  const big = 1e4;
+  ctx.save(); const p1 = new Path2D(); p1.rect(-big, -big, 2 * big, 2 * big); p1.moveTo(J[0] + R, J[1]); p1.arc(J[0], J[1], R, 0, Math.PI * 2); ctx.clip(p1, 'evenodd'); sil(ctx, shapes, k); ctx.restore();
+  ctx.save(); const p2 = new Path2D(); p2.arc(J[0], J[1], R, 0, Math.PI * 2); ctx.clip(p2); const p3 = new Path2D(); p3.rect(-big, -big, 2 * big, 2 * big); p3.addPath(torsoP); ctx.clip(p3, 'evenodd'); sil(ctx, shapes, k); ctx.restore();
+}
+// seg: 'all' | 'upper' (shoulder to elbow) | 'fore' (elbow to wrist)
+function drawArm(ctx, L, F, G, behind, seg = 'all') {
   const O = L.outfit, skin = F.E.sick > 0 ? mix(L.skin, '#a9c07e', 0.4 * F.E.sick) : L.skin, [r0, r1, r2] = G.r;
-  const S0 = G.S, E = G.E, W = G.W;
+  const S0 = G.S, E = G.E, W = G.W, U = seg !== 'fore', Fo = seg !== 'upper';
   const up = capsule(S0[0], S0[1], E[0], E[1], r0, r1), fo = capsule(E[0], E[1], W[0], W[1], r1, r2);
   const kind = O.sleeves || 'long', cloth = O.coat && kind === 'coat' ? O.coat : O.shirt;
   const dim = behind ? { shade: 0.45, key: 0 } : {};
-  sil(ctx, [up, fo]);
+  const shapes = [U && up, Fo && fo].filter(Boolean), joinR = r0 * 1.75;
+  if (!behind && U) silJoin(ctx, shapes, S0, joinR, F.torsoP); else sil(ctx, shapes);
   if (kind === 'short') {
     const m = lerp2(S0, E, 0.6); const sl = capsule(S0[0], S0[1], m[0], m[1], r0 * 1.18, r0 * 1.08);
-    fill(ctx, fo, skin, dim); fill(ctx, up, skin, dim); sil(ctx, [sl], 0.8); fill(ctx, sl, O.shirt, dim);
+    if (Fo) fill(ctx, fo, skin, dim);
+    if (U) { fill(ctx, up, skin, dim); if (!behind) silJoin(ctx, [sl], S0, joinR, F.torsoP, 0.8); else sil(ctx, [sl], 0.8); fill(ctx, sl, O.shirt, dim); }
   } else if (kind === 'rolled') {
     const m = lerp2(E, W, 0.4), fl = Math.hypot(W[0] - E[0], W[1] - E[1]) || 1, ux = (W[0] - E[0]) / fl, uy = (W[1] - E[1]) / fl, rc = lerp(r1, r2, 0.4) * 1.22, bl = Math.min(2.6 * F.B.hs, fl * 0.3);
     const cuff = poly([[m[0] - uy * rc - ux * bl, m[1] + ux * rc - uy * bl], [m[0] + uy * rc - ux * bl, m[1] - ux * rc - uy * bl], [m[0] + uy * rc + ux * bl, m[1] - ux * rc + uy * bl], [m[0] - uy * rc + ux * bl, m[1] + ux * rc + uy * bl]], true);
-    fill(ctx, fo, skin, dim); const fs = capsule(E[0], E[1], m[0], m[1], r1 * 1.06, lerp(r1, r2, 0.4) * 1.08); fill(ctx, up, O.shirt, dim); fill(ctx, fs, O.shirt, dim);
-    paint(ctx, cuff, { fill: lighten(O.shirt, 0.05), ink: INK * 0.8, shade: 0.3, soft: 0, ...dim });
-    ink(ctx, [lerp2(S0, E, 0.55), lerp2(S0, E, 0.75)], 0.35, darken(O.shirt, 0.3), 0.5);
+    const fs = capsule(E[0], E[1], m[0], m[1], r1 * 1.06, lerp(r1, r2, 0.4) * 1.08);
+    if (Fo) fill(ctx, fo, skin, dim);
+    if (U) fill(ctx, up, O.shirt, dim);
+    if (Fo) { fill(ctx, fs, O.shirt, dim); paint(ctx, cuff, { fill: lighten(O.shirt, 0.05), ink: INK * 0.8, shade: 0.3, soft: 0, ...dim }); }
+    if (U) ink(ctx, [lerp2(S0, E, 0.55), lerp2(S0, E, 0.75)], 0.35, darken(O.shirt, 0.3), 0.5);
   } else {
-    fill(ctx, fo, cloth, dim); fill(ctx, up, cloth, dim);
-    const m = lerp2(E, W, 0.9), cuffC = kind === 'coat' ? O.shirt : darken(cloth, 0.12);
-    const cuff = capsule(m[0], m[1], W[0], W[1], r2 * 1.12, r2 * 1.1); paint(ctx, cuff, { fill: cuffC, ink: INK * 0.7, shade: 0.3, soft: 0, ...dim });
-    ink(ctx, [lerp2(S0, E, 0.7), lerp2(E, W, 0.12)], 0.35, darken(cloth, 0.35), 0.45);
-  }
-}
-function drawItems(ctx, A, F, hands, t) {
-  for (const it of A.items) {
-    if (it.hidden || t < it.t0 || t >= it.t1) continue;
-    let side = it.hand; if (F.mirror && side !== 'both') side = side === 'R' ? 'L' : 'R';
-    let p, ang = 0, span = 0;
-    if (side === 'both') { const a = gripOf(hands.L), b = gripOf(hands.R); p = lerp2(a, b, 0.5); ang = Math.atan2(b[1] - a[1], b[0] - a[0]); span = Math.hypot(b[0] - a[0], b[1] - a[1]); }
-    else { const H = hands[side]; p = gripOf(H); ang = H.rot; }
-    ctx.save(); ctx.translate(p[0] + it.dx, p[1] + it.dy);
-    if (F.mirror) ctx.scale(-1, 1); // items are drawn un-mirrored (text stays readable)
-    if (it.rotate) ctx.rotate(F.mirror ? -ang : ang);
-    it.draw(ctx, t, { span, angle: ang, hand: side, mirror: F.mirror });
-    ctx.restore();
+    if (Fo) fill(ctx, fo, cloth, dim);
+    if (U) fill(ctx, up, cloth, dim);
+    if (Fo) {
+      const m = lerp2(E, W, 0.9), cuffC = kind === 'coat' ? O.shirt : darken(cloth, 0.12);
+      const cuff = capsule(m[0], m[1], W[0], W[1], r2 * 1.12, r2 * 1.1); paint(ctx, cuff, { fill: cuffC, ink: INK * 0.7, shade: 0.3, soft: 0, ...dim });
+    }
+    if (U && Fo) ink(ctx, [lerp2(S0, E, 0.7), lerp2(E, W, 0.12)], 0.35, darken(cloth, 0.35), 0.45);
   }
 }
 
@@ -468,15 +654,19 @@ function drawLegs(ctx, L, F, skin) {
     const knee = [s * lerp(lerp(B.hw * 0.45, B.hw * 0.56, F.sit), B.hw + 11 * hs, F.crouch), lerp(lerp(-45, -41, F.sit), -60, F.crouch) * hs];
     const ank = [s * lerp(lerp(B.hw * 0.42, B.hw * 0.5, F.sit), B.hw * 0.8, F.crouch), -7 * hs];
     knee[0] += F.crouch * 15 * hs * sn / Math.max(0.3, c); ank[0] += F.crouch * 3 * hs * sn;
-    // walking: alternate knee lift (front) + stride (turned)
+    const sq = (p) => [p[0] * c, p[1]];
+    const out = { hip: sq(hip), knee: sq(knee), ank: sq(ank) };
+    // walking: each foot is planted for 60% of the cycle and slides back exactly as fast as the body moves forward (so it
+    // stays put on the ground), then swings forward lifted. Offsets are in screen-aligned units, after the turn.
     if (F.walk > 0) {
-      const sw = Math.sin(F.phase + (s > 0 ? Math.PI : 0)), lift = Math.max(0, sw) * F.walk * (1 + 1.4 * F.run);
-      knee[1] -= lift * 7 * hs; ank[1] -= lift * 11 * hs; ank[0] -= s * lift * 2 * hs;
-      const stride = Math.cos(F.phase + (s > 0 ? Math.PI : 0)) * F.walk * (14 + 16 * F.run) * hs * sn;
-      knee[0] += stride * 0.6; ank[0] += stride;
+      const u = ((F.phase / (2 * Math.PI) + (s > 0 ? 0.5 : 0)) % 1 + 1) % 1;
+      let rel, lift;
+      if (u < 0.6) { rel = 0.5 - u / 0.6; lift = 0; } else { const v = (u - 0.6) / 0.4; rel = -0.5 + smooth(v); lift = Math.sin(v * Math.PI); }
+      const dx = rel * 0.6 * F.cycleL * F.dirX * F.walk * F.wdir, up = lift * F.walk;
+      out.ank[0] += dx; out.knee[0] += dx * 0.5 + F.wdir * up * 4 * hs;
+      out.ank[1] -= up * (8 + 9 * F.run) * hs; out.knee[1] -= up * (5 + 6 * F.run) * hs;
     }
-    const sq = (p) => [p[0] * c + (s > 0 ? 2 : -2) * hs * sn * 0, p[1]];
-    return { hip: sq(hip), knee: sq(knee), ank: sq(ank) };
+    return out;
   };
   const pants = O.pants || '#4d4339';
   const legs = [-1, 1].map((s) => {
@@ -546,9 +736,12 @@ function drawTorso(ctx, L, F, torso, TX, skin) {
     solid(ctx, circle(p[2][0], p[2][1] + 0.5 * hs, 0.9 * hs), '#c9a95a');
   }
   if (O.apron) {
-    const w = (x0, y) => [fx(x0, y), y];
-    const ap = curve([w(-B.ww * 0.55, B.shY + 12 * hs), w(B.ww * 0.55, B.shY + 12 * hs), w(B.ww * 0.62, B.waistY), w(B.hw + 2 * hs, B.hipY + 34 * hs), w(-B.hw - 2 * hs, B.hipY + 34 * hs), w(-B.ww * 0.62, B.waistY)], true, 0.15);
-    paint(ctx, ap, { fill: O.apron, ink: INK * 0.9, shade: 0.3, soft: 0 });
+    // bib apron: neck strap, a bib that follows the chest, ties at the waist, a skirt over the thighs
+    const w = (x0, y) => [fx(x0, y), y], by = B.shY + 9 * hs, bw = B.ww * 0.5;
+    for (const s of [-1, 1]) { const st = ribbon([w(s * bw * 0.92, by + 0.5 * hs), w(s * (B.neckW + 1.2 * hs), B.shY + 1.5 * hs), w(s * (B.neckW + 0.4 * hs), B.shY - 1.5 * hs)], () => 2.1 * hs); paint(ctx, st, { fill: darken(O.apron, 0.12), ink: INK * 0.6, shade: 0.25, soft: 0 }); }
+    const ap = curve([w(-bw, by + 1 * hs), w(0, by - 0.6 * hs), w(bw, by + 1 * hs), w(B.ww * 0.6, B.waistY - 2 * hs), w(B.ww * 0.86, B.waistY + 2 * hs), w(B.hw + 2 * hs, B.hipY + 34 * hs), w(0, B.hipY + 35 * hs), w(-B.hw - 2 * hs, B.hipY + 34 * hs), w(-B.ww * 0.86, B.waistY + 2 * hs), w(-B.ww * 0.6, B.waistY - 2 * hs)], true, 0.3);
+    paint(ctx, ap, { fill: O.apron, ink: INK * 0.9, shade: 0.3, soft: 0, rim: LIGHT.rimAmt * 0.6 });
+    ctx.save(); ctx.clip(ap.p); ink(ctx, [w(-B.ww * 0.95, B.waistY + 0.5 * hs), w(0, B.waistY + 1.4 * hs), w(B.ww * 0.95, B.waistY + 0.5 * hs)], 0.5, darken(O.apron, 0.35), 0.7); ink(ctx, [w(-B.ww * 0.3, B.waistY + 10 * hs), w(-B.ww * 0.38, B.hipY + 30 * hs)], 0.35, darken(O.apron, 0.3), 0.5); ink(ctx, [w(B.ww * 0.4, B.waistY + 12 * hs), w(B.ww * 0.5, B.hipY + 30 * hs)], 0.35, darken(O.apron, 0.3), 0.5); ctx.restore();
   }
   if (O.coat) {
     // coat body: the torso minus an opening down the middle, with lapels
@@ -644,9 +837,11 @@ function drawHead(ctx, L, F, skin0) {
   const beardKind = L.beard;
   if (beardKind === 'stubble' || beardKind === 'full') {
     const reg = curve([...btop, ...jaw], true, 0.4);
-    ctx.save(); if (!far && SOFTK > 0) { ctx.shadowColor = rgba(bc, beardKind === 'full' ? 0.5 : 0.26); ctx.shadowBlur = 1.2 * zoomOf(ctx) * SOFTK; }
-    solid(ctx, reg, bc, beardKind === 'full' ? 0.5 : 0.26); ctx.restore();
-    if (beardKind === 'stubble') solid(ctx, curve([[X(-6.5), 9.2 + fy], [X(0), 8.2 + fy], [X(6.5), 9.2 + fy], [X(4), 15.5], [X(0), 16.2], [X(-4), 15.5]], true, 0.5), bc, 0.1);
+    // shading fades in from the cheeks to the jaw, so stubble reads as shadow on the skin, not a mask with a hard top edge
+    const full = beardKind === 'full', ba = full ? 0.5 : 0.17, bg = ctx.createLinearGradient(0, (full ? 1.5 : 6.5) + fy, 0, (full ? 12.5 : 15.5) + fy);
+    bg.addColorStop(0, rgba(bc, 0)); bg.addColorStop(0.55, rgba(bc, ba * 0.5)); bg.addColorStop(1, rgba(bc, ba));
+    ctx.save(); ctx.fillStyle = bg; ctx.fill(reg.p); ctx.restore();
+    if (beardKind === 'stubble') glow(ctx, X(0), 14.5 + fy * 0.5, 5.5, bc, 0.12, 'source-over');
   }
   // eyes + brows
   const gx = clamp(F.GZ.gx + ta * 0.5, -1, 1), gy = clamp(F.GZ.gy, -1, 1);
@@ -755,17 +950,17 @@ function drawBrow(ctx, L, P, s, cyl, fy, far) {
 function drawNose(ctx, x, y, phi, ta, skin, ns, far) {
   const sn = Math.sin(phi), r = 2.05 * ns, tip = x + sn * 1.6 * ns, sd = LIGHT.dx > 0 ? -1 : 1; // sd = shadow side
   // cast shadow beside and under the nose
-  glow(ctx, tip + sd * 0.8 * r, y + 0.95 * r, 1.6 * r, core.multiply(skin, LIGHT.shadow), 0.32, 'source-over');
+  glow(ctx, tip + sd * 0.8 * r, y + 0.95 * r, 1.6 * r, core.multiply(skin, LIGHT.shadow), 0.22, 'source-over');
   if (ta < 0.82) {
-    const bulb = ellipse(tip, y + 0.2, r * (1 - 0.12 * sn), r * 0.9);
-    paint(ctx, bulb, { fill: mix(skin, '#ee7d68', 0.2), ink: 0, shade: 0.42, soft: 0.35 * SOFTK, rim: 0, key: LIGHT.keyAmt * 1.3 });
+    const bulb = ellipse(tip, y + 0.25, r * 0.86 * (1 - 0.12 * sn), r * 0.74);
+    paint(ctx, bulb, { fill: mix(skin, '#e98a74', 0.06), ink: 0, shade: 0.22, soft: 0.6 * SOFTK, rim: 0, key: LIGHT.keyAmt * 0.6 });
     const kl = 1 + 0.15 * sn, kr = 1 - 0.75 * sn, dk = darken(skin, 0.5);
     // underside of the tip + the wing on the shadow side
     ink(ctx, [[tip - 0.95 * r * kl, y + 0.62 * r], [tip - 0.45 * r * kl, y + 1.02 * r], [tip + 0.45 * r * kr, y + 1.02 * r], [tip + 0.95 * r * kr, y + 0.62 * r]], 0.7, dk, 0.85);
     const wk = sd < 0 ? kl : kr; if (wk > 0.4) ink(ctx, [[tip + sd * 0.95 * r * wk, y - 0.25 * r], [tip + sd * 1.3 * r * wk, y + 0.35 * r], [tip + sd * 1.0 * r * wk, y + 0.85 * r]], 0.65, dk, 0.75);
     if (ta > 0.12) ink(ctx, [[x + 0.6 + sn * 0.6, y - 2.6], [tip + r * 0.95 * (0.4 + sn), y - 0.9], [tip + r * 0.9 * kr, y + 0.4]], 0.5, darken(skin, 0.4), 0.45 * Math.min(1, ta * 3));
     for (const s of [-1, 1]) { const k = s < 0 ? kl : kr; if (k > 0.35) solid(ctx, ellipse(tip + s * 0.4 * r * k, y + 0.88 * r, 0.24 * r * k, 0.13 * r, s * 0.35), darken(skin, 0.6), 0.55); }
-    if (!far) solid(ctx, ellipse(tip - sd * 0.3 * r, y - 0.25 * r, 0.42 * r, 0.3 * r), '#ffffff', 0.55);
+    if (!far) solid(ctx, ellipse(tip - sd * 0.32 * r, y - 0.3 * r, 0.26 * r, 0.17 * r), '#ffffff', 0.32);
   } else {
     ink(ctx, [[tip + 0.6, y + 1.6], [tip - 0.6, y + 1.9], [tip - 1.2, y + 1.2]], 0.7, darken(skin, 0.55), 0.9);
   }
@@ -815,11 +1010,14 @@ function drawMustache(ctx, L, P, X, my, bc, far, full) {
   paint(ctx, sh, { fill: full ? darken(bc, 0.1) : bc, ink: INK * 0.75, shade: 0.3, soft: 0 });
   if (!far) for (let i = -3; i <= 3; i++) if (i) ink(ctx, [[X(i * 1.1), my - 2.6], [X(i * 1.4), my - 1.2]], 0.3, darken(bc, 0.35), 0.6);
 }
+// a chin beard that grows from under the lower lip and follows the chin: soft top edge, ink only along the outside
 function drawChinBeard(ctx, L, P, X, my, bc, far) {
-  const pts = [[-3.4, my + 2.4], [-4.4, my + 5.0], [-2.9, my + 8.0], [0, my + 9.0], [2.9, my + 8.0], [4.4, my + 5.0], [3.4, my + 2.4], [0, my + 2.9]].map(([x, y]) => [X(x), y]);
-  const sh = curve(pts, true, 0.5);
-  paint(ctx, sh, { fill: bc, ink: INK * 0.75, shade: 0.32, soft: 0 });
-  if (!far) for (let i = -2; i <= 2; i++) ink(ctx, [[X(i * 1.2), my + 4], [X(i * 1.0), my + 8.5]], 0.3, darken(bc, 0.35), 0.6);
+  const lo = [[4.2, my + 3.4], [4.6, my + 5.6], [3.1, my + 7.4], [0, my + 7.9], [-3.1, my + 7.4], [-4.6, my + 5.6], [-4.2, my + 3.4]].map(([x, y]) => [X(x), y]);
+  const top = [[-2.6, my + 2.5], [0, my + 2.9], [2.6, my + 2.5]].map(([x, y]) => [X(x), y]);
+  const sh = curve([...lo, ...top], true, 0.5);
+  paint(ctx, sh, { fill: bc, ink: 0, shade: 0.32, soft: 0 });
+  ink(ctx, lo, 0.75);
+  if (!far) for (let i = -2; i <= 2; i++) ink(ctx, [[X(i * 1.15), my + 4.2], [X(i * 0.95), my + 7.2]], 0.3, darken(bc, 0.35), 0.6);
 }
 function drawTears(ctx, P, cyl, fy, t, far) {
   for (const s of [-1, 1]) {
@@ -977,12 +1175,18 @@ function makePovHands(S, o) {
   const flat = (P) => { const out = {}; for (const sd of ['L', 'R']) { const a = P[sd], H = HANDS[a.hand] || HANDS.relaxed; out[sd + 'x'] = a.x; out[sd + 'y'] = a.y; out[sd + 'ha'] = a.ha; out[sd + 'bx'] = a.bx; out[sd + 'show'] = a.show ?? 1; out[sd + 'write'] = a.write || 0; for (let i = 0; i < 4; i++) out[sd + 'c' + i] = H.c[i]; out[sd + 'sp'] = H.sp; out[sd + 'th'] = H.th; out[sd + 'pm'] = H.pm; } return out; };
   const tr = track({ name: o.pose || 'hold', op: o.poseOpts || {} });
   A.pose = (name, at = 0, blend = 0.35, op = {}) => { tr.add(S.tt(at), { name, op }, blend); return A; };
-  A.hold = (draw, ho = {}) => { const it = { draw, hand: ho.hand || 'both', t0: S.tt(ho.at, -1e9), t1: S.tt(ho.until, 1e9), rotate: ho.rotate ?? true, dx: ho.dx || 0, dy: ho.dy || 0, hidden: false }; A.items.push(it); return it; };
-  A.draw = (ctx, t) => {
+  // hold(): same options as a person's hold(); POV props adapt to the hands (info.span, info.unit = cm per hand unit)
+  A.hold = (draw, ho = {}) => { const hand = ho.hand || 'both', grip = ho.grip || (hand === 'both' ? 'pinch' : 'wrap'); const it = { draw, hand, grip, t0: S.tt(ho.at, -1e9), t1: S.tt(ho.until, 1e9), anchor: ho.anchor || [0, 0], anchors: ho.anchors || null, axis: ho.axis ?? -90, tilt: ho.tilt || 0, ha: ho.ha ?? null, upright: ho.upright ?? !!(GRIPS[grip] || {}).upright, swing: ho.swing ?? 1, rotate: ho.rotate ?? true, dx: ho.dx || 0, dy: ho.dy || 0, mirror: !!ho.mirror, box: ho.box || null, crop: !!ho.crop, hidden: false, name: ho.name || 'prop' }; A.items.push(it); return it; };
+  A.isActor = true; A.pov = true; A.depth = o.depth ?? 1;
+  A.draw = (ctx, t, part = 'all') => {
     if (A.hidden || A.alpha <= 0) return;
     const P = tr.at(t, (v) => flat((POV_POSES[v.name] || POV_POSES.hold)(v.op || {})));
-    const m = ctx.getTransform().inverse(), cw = ctx.canvas.width, ch = ctx.canvas.height;
-    const W = (fx, fy) => { const p = m.transformPoint(new DOMPoint(fx * cw, fy * ch)); return [p.x, p.y]; };
+    // hands that hold something close into the grip's hand shape (and take the prop's hand angle)
+    const held = A.items.filter((it) => itemK(it, t) > 0), grip = { L: null, R: null };
+    for (const it of held) { const k = itemK(it, t), H = HANDS[(GRIPS[it.grip] || GRIPS.wrap).hand]; for (const sd of (it.hand === 'both' ? ['L', 'R'] : [it.hand])) { grip[sd] = it.grip; for (let i = 0; i < 4; i++) P[sd + 'c' + i] = lerp(P[sd + 'c' + i], H.c[i], k); P[sd + 'sp'] = lerp(P[sd + 'sp'], H.sp, k); P[sd + 'th'] = lerp(P[sd + 'th'], H.th, k); P[sd + 'pm'] = lerp(P[sd + 'pm'], H.pm, k); if (it.ha != null) P[sd + 'ha'] = lerp(P[sd + 'ha'], it.ha, k); } }
+    // the frame rectangle in canvas pixels (a probe canvas can be padded around the frame: ctx.__frame)
+    const m = ctx.getTransform().inverse(), fr = ctx.__frame || { x: 0, y: 0, w: ctx.canvas.width, h: ctx.canvas.height };
+    const W = (fx, fy) => { const p = m.transformPoint(new DOMPoint(fr.x + fx * fr.w, fr.y + fy * fr.h)); return [p.x, p.y]; };
     const top = W(0.5, 0), bot = W(0.5, 1), frameH = Math.hypot(bot[0] - top[0], bot[1] - top[1]);
     const hl = (o.size ?? 0.26) * frameH, sc = hl / 19;
     ctx.save(); if (A.alpha < 1) ctx.globalAlpha *= A.alpha;
@@ -996,9 +1200,8 @@ function makePovHands(S, o) {
       const Wr = W(fx, fy), Bs = W(g('bx') + (g('bx') < 0.5 ? -0.08 : 0.08), 1.1);
       const r2 = hl * 0.2, r0 = hl * 0.36;
       const arm = capsule(Bs[0], Bs[1], Wr[0], Wr[1], r0, r2);
-      sil(ctx, [arm], 1.1);
-      fill(ctx, arm, skin, { rim: LIGHT.rimAmt });
-      const sl = outfit.sleeves === 'rolled' ? 0.45 : outfit.sleeves === 'short' ? 0.1 : 0.82;
+      if (typeof part !== 'object') { sil(ctx, [arm], 1.1); fill(ctx, arm, skin, { rim: LIGHT.rimAmt }); }
+      const sl = typeof part === 'object' ? 0 : outfit.sleeves === 'rolled' ? 0.45 : outfit.sleeves === 'short' ? 0.1 : 0.82;
       if (sl > 0.12) {
         const e = lerp2(Bs, Wr, sl), dl = Math.hypot(Wr[0] - Bs[0], Wr[1] - Bs[1]) || 1, ux = (Wr[0] - Bs[0]) / dl, uy = (Wr[1] - Bs[1]) / dl, re = lerp(r0, r2, sl) * 1.14, rb = r0 * 1.14;
         const quad = (p, q, ra, rb2) => poly([[p[0] - uy * ra, p[1] + ux * ra], [p[0] + uy * ra, p[1] - ux * ra], [q[0] + uy * rb2, q[1] - ux * rb2], [q[0] - uy * rb2, q[1] + ux * rb2]], true);
@@ -1008,15 +1211,10 @@ function makePovHands(S, o) {
       const rot = -s * g('ha') * D2R, flip = (s * Math.cos(rot)) < 0 ? -1 : 1;
       hands[sd] = { x: Wr[0], y: Wr[1], rot, fx: flip, s: sc, c0: g('c0'), c1: g('c1'), c2: g('c2'), c3: g('c3'), sp: g('sp'), th: g('th'), pm: g('pm'), hide: 0, skin };
     }
-    for (const sd of ['L', 'R']) drawHandBody(ctx, hands[sd]);
-    for (const it of A.items) {
-      if (it.hidden || t < it.t0 || t >= it.t1) continue;
-      let p, ang = 0, span = 0;
-      if (it.hand === 'both') { const a = gripOf(hands.L), b = gripOf(hands.R); p = lerp2(a, b, 0.5); ang = Math.atan2(b[1] - a[1], b[0] - a[0]); span = Math.hypot(b[0] - a[0], b[1] - a[1]); }
-      else { const H = hands[it.hand]; p = gripOf(H); ang = H.rot; }
-      ctx.save(); ctx.translate(p[0] + it.dx, p[1] + it.dy); if (it.rotate) ctx.rotate(ang); it.draw(ctx, t, { span, angle: ang, hand: it.hand, unit: hl / 19 }); ctx.restore();
-    }
-    for (const sd of ['L', 'R']) drawThumb(ctx, hands[sd]);
+    const F = { mirror: false, phase: 0, walk: 0, idle: 1, seed: 'pov', held }, placed = held.map((it) => itemPlace(F, it, hands, t)).filter(Boolean);
+    for (const p of placed) p.unit = sc;
+    if (typeof part === 'object') { if (part.hand && !(hands[part.hand]?.hide > 0.5)) drawHandWhole(ctx, hands[part.hand]); if (part.item) { const p = placed.find((q) => q.it === part.item); if (p) drawPlaced(ctx, F, p, t); } ctx.restore(); return; }
+    drawHands(ctx, F, ['L', 'R'].filter((sd) => !(hands[sd].hide > 0.5)), hands, placed, t);
     ctx.restore();
   };
   return A;

@@ -12,11 +12,14 @@ Write-up: https://haiderfarooq.dev/blog/toon-pov-2d-cartoon-story-videos-in-code
 
 ## What's in it
 
-- **Characters** drawn from shapes: eyes that blink and look around, eyebrows and mouths that change expression on a spoken word (smile, sad, cry, shock, awe, tired, determined and more), arms with big readable hands that hold things, front, three-quarter and side views, several builds and outfits (1840s farmer and merchant, hoodie, t-shirt, shirt, dress).
+- **Characters** drawn from shapes: eyes that blink and look around, eyebrows and mouths that change expression on a spoken word (smile, sad, cry, shock, awe, tired, determined and more), arms with big readable hands, front, three-quarter and side views, several builds and outfits (1840s farmer and merchant, hoodie, t-shirt, shirt, dress). Sleeves grow out of the shoulders without seams, and the far arm of a turned body goes behind it.
+- **Props that sit in the hands**: a grip system parents each held prop to the hand at a grip point. Fists close around handles, sheets and pan rims are pinched with the thumb in front, bags hang from curled fingers and swing as you walk, and two-handed props put each hand on its own handle. Hands can rest on tables and counters.
+- **Framing** that keeps people and their props centred inside the safe area of both 9:16 and 16:9 (`S.cam.frame(actor, { shot: 'cu' })`), with gentle eased camera moves.
+- **Natural motion**: eased walks with planted feet, spring-eased poses with a little follow-through, the head turning before the body, breathing, weight shifts and idle drift.
 - **Painted sets**: cabin, river, stormy sea, mining camp, general store, kitchen, bedroom and a soft studio backdrop for close-ups.
 - **Looks** for day, morning, golden hour, dusk, night, lamp light, fridge glow and storms: soft cel shading, rim light, bloom, light shafts, dust, rain, lightning and glints.
 - **Captions** that appear word by word mid-frame, number callouts that pop on the spoken word, and an SRT file.
-- **A check step** that flags text outside the Shorts safe zone and frames that don't render the same twice.
+- **A check step** that fails text outside the Shorts safe zone, heads or held props leaving the frame or safe area, props floating off a hand or burying it, people cut by the frame edges, subjects off-centre, and frames that don't render the same twice.
 
 ## Install
 
