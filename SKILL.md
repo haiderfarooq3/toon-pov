@@ -1,6 +1,6 @@
 ---
 name: "toon-pov"
-description: "Make a narrated 2D cartoon POV story video in a painted animated-film look (characters with big expressive faces and hands, soft cel shading, rim light, night-blue to golden light, quick cuts, captions that appear word by word mid-frame, number callouts) for 'POV: you...' stories, history stories, before/after stories and product story ads. Free and local: Canvas 2D in headless Chromium, Kokoro voice, whisper.cpp word timing, ffmpeg. 9:16 and 16:9 from the same piece. Use when the user asks for a 2D cartoon story video, a POV short, an animated story ad, or this painted toon style."
+description: "Make a narrated 2D cartoon POV story video in a painted animated-film look (characters with big expressive faces and hands, soft cel shading, rim light, night-blue to golden light, quick cuts, captions that appear word by word mid-frame, number callouts) for 'POV: you...' stories, history stories, before/after stories and product story ads. Free and local: Canvas 2D in headless Chromium, Phonon or Kokoro voice, whisper.cpp word timing, ffmpeg. 9:16 and 16:9 from the same piece. Use when the user asks for a 2D cartoon story video, a POV short, an animated story ad, or this painted toon style."
 argument-hint: "[topic or story] [9:16 | 16:9]"
 ---
 
@@ -11,19 +11,22 @@ You make 30-90 s story videos where every frame is a small 2D painting built in 
 Everything runs through `bin/toon-pov.mjs` in this skill folder. Call it `TP="node <this skill dir>/bin/toon-pov.mjs"`. Pieces live in the user's project, e.g. `<project>/pieces/<name>/`.
 
 ## 0. Setup check
-`$TP doctor` checks Node, ffmpeg, Playwright + Chromium, whisper-cli + model and Kokoro (Python + model files), and prints the fix for anything missing. On Windows set `KOKORO_PY` to a Python that has `kokoro-onnx` and `soundfile` if `python` on PATH doesn't.
+`$TP doctor` checks Node, ffmpeg, Playwright + Chromium, whisper-cli + model and the narrator, and prints the fix for anything missing. No Phonon yet? `$TP voice --setup` installs it once (free, Python 3.9 or newer). The older Kokoro voices are optional: set `KOKORO_PY` to a Python that has `kokoro-onnx` and `soundfile` if `python` on PATH doesn't.
 
 ## 1. Script (facts first)
 - 10-14 lines for a 45-60 s Short (about 3 words a second), 30-45 lines for a 3-4 minute video. One idea per line.
 - POV stories work in second person ("POV: It's December 1848, and..."). Open on a hook with a date, a number or a strong image; build a before/after arc (night, struggle, turn, golden payoff).
 - Check every claim against two reliable sources and keep the list for the description. When sources disagree, use the safer number or cut it.
-- Write digits in `text` (they show in the captions) and the spoken form in `say` when Kokoro would misread them: `{ "id": "crowd", "text": "about 300,000 people", "say": "about three hundred thousand people" }`. `POV` is spoken fine as `"say": "P.O.V. ..."`.
+- Write digits in `text` (they show in the captions) and the spoken form in `say` when the narrator would misread them: `{ "id": "crowd", "text": "about 300,000 people", "say": "about three hundred thousand people" }`. `POV` is spoken fine as `"say": "P.O.V. ..."`.
 - A line id can't be `voice`. Put the script in `voice/script.json`: `{ "lead": 0.25, "tail": 1.2, "lines": [{ "id": "hook", "text": "...", "after": 0.3 }] }`.
 
 ## 2. Voice + timing
-`$TP new <project>/pieces/<name>` copies the starter (`--from gold-rush` copies the full worked example). Edit the script, then `$TP voice <piece> [--voice am_michael] [--speed 1.15]`.
-- Kokoro writes one take per line, `voice.mjs` joins them, `align.mjs` times every word with whisper.cpp, one line at a time.
+`$TP new <project>/pieces/<name>` copies the starter (`--from gold-rush` copies the full worked example). Edit the script, then `$TP voice <piece> [--voice Juniper] [--speed 1.15]`.
+- The narrator writes one take per line, `voice.mjs` joins them, `align.mjs` times every word with whisper.cpp, one line at a time.
 - Read the `align: N/M words heard` line (aim for 90%+). Reword anything misheard and redo just those lines with `--only id1,id2`.
+- **The narrator** is Phonon, a small voice model that runs on the CPU and reads English only. The default here is `Juniper` at speed 1.15: warm and personal, which suits "POV: you ...". Others: `Miles` (drops low and comes back up: stories, twists, how things work), `Preston` (low, steady, clear: facts, numbers, news, documentary), `Sterling` (a showman: old newsreels, ads), `Micah` (bright and quick: light, funny videos). Pick one with `--voice`, or put `"voice": "Preston"` at the top of script.json; a line can have its own `"voice"` and `"speed"`.
+- **One line again:** `--only id1` keeps the voice of the lines around it, and `--seed 2` gives another reading. Put `"seed": 2` on that line in script.json to keep that reading when the whole script is read again.
+- **Kokoro** still reads when a script or `--voice` names a Kokoro voice (`am_michael`, `af_heart`, `bm_george` ...), with `--engine kokoro`, when a line isn't in English (Kokoro then reads it with English sounds), and when Phonon isn't installed.
 
 ## 3. Scenes
 Write `story.js` in the piece folder. One `scenes.<line id> = (S) => { ... }` per line. Cut inside a line with `split(lineId, word, n, newKey)` and add `scenes[newKey]`. Aim for a new shot every 1-2.5 s. Read `examples/gold-rush/story.js` first: 24 shots with close-ups, POV hands, a storm at sea, a river at golden hour and a store.

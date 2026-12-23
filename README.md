@@ -2,7 +2,7 @@
 
 Make 2D cartoon POV story videos in code: painted characters with big expressive faces, light that goes from night blue to golden morning, quick cuts, and captions that appear word by word as the narrator speaks. It is a Claude Code skill: you give Claude a story, it writes the script, voices it, builds every shot in code and exports the MP4.
 
-Free and local. Frames are drawn with Canvas 2D in headless Chromium, the voice is Kokoro, word timing comes from whisper.cpp and ffmpeg encodes the result. No API keys, no paid models, no stock footage. One piece renders both a 9:16 Short and a 16:9 video.
+Free and local. Frames are drawn with Canvas 2D in headless Chromium, the voice is Phonon (or Kokoro), word timing comes from whisper.cpp and ffmpeg encodes the result. No API keys, no paid models, no stock footage. One piece renders both a 9:16 Short and a 16:9 video.
 
 Demo: https://youtube.com/shorts/HFCQ4Zvyk9k (a 46 second Short made from `examples/gold-rush`, public from December 5, 2026)
 
@@ -28,10 +28,11 @@ git clone https://github.com/haiderfarooq3/toon-pov ~/.claude/skills/toon-pov
 cd ~/.claude/skills/toon-pov
 npm install
 npx playwright install chromium
+node bin/toon-pov.mjs voice --setup
 node bin/toon-pov.mjs doctor
 ```
 
-`doctor` checks Node 18+, ffmpeg, Playwright + Chromium, whisper.cpp (`whisper-cli` and `ggml-base.en.bin` in `~/.cache/whisper/`) and Kokoro (`pip install kokoro-onnx soundfile`, plus `kokoro-v1.0.onnx` and `voices-v1.0.bin` in `~/.cache/kokoro/models` and `~/.cache/kokoro/voices`). It prints the fix for anything missing.
+`doctor` checks Node 18+, ffmpeg, Playwright + Chromium, whisper.cpp (`whisper-cli` and `ggml-base.en.bin` in `~/.cache/whisper/`) and the narrator, Phonon, which `voice --setup` installs once (free, about 100 MB with its model; it needs Python 3.9 or newer). It prints the fix for anything missing. The older Kokoro voices are optional: `pip install kokoro-onnx soundfile`, plus `kokoro-v1.0.onnx` and `voices-v1.0.bin` in `~/.cache/kokoro/models` and `~/.cache/kokoro/voices`.
 
 ## Use it
 
@@ -41,7 +42,7 @@ Ask Claude Code for a story ("make a 45 second POV Short about the Gold Rush in 
 TP="node ~/.claude/skills/toon-pov/bin/toon-pov.mjs"
 $TP new pieces/my-story                 # or: --from gold-rush for the full example
 # edit pieces/my-story/voice/script.json, then:
-$TP voice pieces/my-story --voice am_michael --speed 1.15
+$TP voice pieces/my-story                 # Phonon voice + whisper.cpp word times
 # write pieces/my-story/story.js (one scene per voice line), then:
 $TP still pieces/my-story shots sheet.png --scale 0.25 --cols 6
 $TP check pieces/my-story
@@ -51,9 +52,21 @@ $TP export pieces/my-story my-story-wide.mp4 --format 16:9
 
 `SKILL.md` has the full scene API: characters, expressions, poses, sets, props, effects, camera moves and captions.
 
+## The voice
+
+The narrator is [Phonon](https://huggingface.co/gradium/phonon-31m-en), a small open voice model that runs on your own CPU. It reads English only. The model and its voices are Apache 2.0, so you can use them in paid work too.
+
+- `Miles`: drops low and comes back up. For stories, twists, how things work
+- `Preston`: low, steady, clear. For facts, numbers, news, documentary
+- `Juniper` (the default here): a warm woman's voice. For gentle and personal stories
+- `Sterling`: a showman. For old newsreels, ads
+- `Micah`: bright and quick. For light, funny videos
+
+Pick one with `--voice Preston`, or put `"voice": "Preston"` at the top of `voice/script.json`. The older Kokoro voices still work: name one (`--voice am_michael`) or add `--engine kokoro`. A script that already names a Kokoro voice keeps it. A line that isn't in English goes to Kokoro too, which reads it with English sounds.
+
 ## Tested on
 
-- Windows 11 laptop (Intel Iris Xe), Node 24, Chromium from Playwright. Set `KOKORO_PY` to a Python that has `kokoro-onnx` and `soundfile` if `python` on your PATH doesn't (PowerShell: `$env:KOKORO_PY = "C:/path/to/python.exe"`).
+- Windows 11 laptop (Intel Iris Xe), Node 24, Chromium from Playwright. Set `KOKORO_PY` (only for the Kokoro voices) to a Python that has `kokoro-onnx` and `soundfile` if `python` on your PATH doesn't (PowerShell: `$env:KOKORO_PY = "C:/path/to/python.exe"`).
 - macOS should work the same way (same Node, Chromium and ffmpeg), but this release was not tested there yet.
 
 ## Credits
