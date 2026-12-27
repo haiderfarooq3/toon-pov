@@ -8,7 +8,7 @@ Demo: https://youtube.com/shorts/HFCQ4Zvyk9k (a 46 second Short made from `examp
 
 Write-up: https://haiderfarooq.dev/blog/toon-pov-2d-cartoon-story-videos-in-code
 
-Want one made for your product or channel instead? [Pick a style and say what it's for](https://haiderfarooq.dev/content?style=toon-pov#start).
+Want one made for your product or channel instead? [Pick a style and say what it's for](https://haiderfarooq.dev/content?style=toon-pov#start). Or ask for [a style of your own](https://haiderfarooq.dev/content?style=own#start), as finished videos or as a skill like this one.
 
 ![Frames from the demo](docs/demo-frames.jpg)
 
